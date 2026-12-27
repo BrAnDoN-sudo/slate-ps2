@@ -54,6 +54,8 @@ fun BiosSetupScreen(
     onPickBios: () -> Unit,
     onRemoveBios: () -> Unit,
     onImportCoreSo: () -> Unit,
+    isDownloadingDriver: Boolean,
+    onFetchMaliSx2: () -> Unit,
     onImportDriverZip: () -> Unit,
     onSelectDriver: (DriverPackInfo) -> Unit
 ) {
@@ -245,8 +247,17 @@ fun BiosSetupScreen(
                     }
                 }
             }
-            OutlinedButton(onClick = onImportDriverZip) {
-                Text("Import Driver Pack (.zip)")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onFetchMaliSx2,
+                    enabled = !isDownloadingDriver,
+                    colors = ButtonDefaults.buttonColors(containerColor = SlateAccent)
+                ) {
+                    Text(if (isDownloadingDriver) "Downloading…" else "Fetch MaliSX2 v0.8.1")
+                }
+                OutlinedButton(onClick = onImportDriverZip, enabled = !isDownloadingDriver) {
+                    Text("Import .zip")
+                }
             }
         }
     }

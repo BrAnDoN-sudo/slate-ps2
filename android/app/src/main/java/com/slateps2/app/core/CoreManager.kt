@@ -28,6 +28,10 @@ class CoreManager(private val context: Context) {
         const val PINNED_ARMSX2_COMMIT = "68122704675408cfb032120f91aada0998003a91"
         const val RECOMMENDED_MALISX2_VERSION = "v0.8.1"
         const val RECOMMENDED_MALISX2_ASSET = "malisx2-0.8.1-62af14b8d4.zip"
+        const val RECOMMENDED_MALISX2_URL =
+            "https://github.com/bmdhacks/malisx2/releases/download/v0.8.1/malisx2-0.8.1-62af14b8d4.zip"
+        const val RECOMMENDED_MALISX2_SHA256_URL =
+            "https://github.com/bmdhacks/malisx2/releases/download/v0.8.1/malisx2-0.8.1-62af14b8d4.zip.sha256"
         const val BUNDLED_ARMSX2_NAME = "libarmsx2_libretro.so"
     }
 
@@ -253,6 +257,79 @@ class CoreManager(private val context: Context) {
             filePath = dest.absolutePath,
             active = false
         )
+    }
+
+    /**
+     * Downloads MaliSX2 v0.8.1 from GitHub Releases and verifies its SHA-256
+     * against the official `.sha256` sidecar before moving it into `drivers/`.
+     */
+    fun fetchMaliSx2Driver(): Result<DriverPackInfo> = runCatching {
+        val expectedSha = downloadText(RECOMMENDED_MALISX2_SHA256_URL)
+            .trim()
+            .split(Regex("\\s+"))
+            .firstOrNull()
+            ?.lowercase()
+            ?.takeIf { Regex("[0-9a-f]{64}").matches(it) }
+            ?: error("Could not verify MaliSX2 SHA-256 checksum file.")
+
+        val dest = File(driversDir, RECOMMENDED_MALISX2_ASSET)
+        val tmp = File(driversDir, "$RECOMMENDED_MALISX2_ASSET.downloading")
+        val md = MessageDigest.getInstance("SHA-256")
+        val conn = (java.net.URL(RECOMMENDED_MALISX2_URL).openConnection() as java.net.HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 15_000
+            readTimeout = 30_000
+        }
+        try {
+            val code = conn.responseCode
+            check(code in 200..299) { "Download failed (HTTP $code)." }
+            conn.inputStream.use { input ->
+                FileOutputStream(tmp).use { output ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        md.update(buf, 0, n)
+                        output.write(buf, 0, n)
+                    }
+                }
+            }
+        } catch (ex: Exception) {
+            tmp.delete()
+            throw ex
+        } finally {
+            conn.disconnect()
+        }
+
+        val actualSha = md.digest().joinToString("") { "%02x".format(it) }
+        if (actualSha != expectedSha) {
+            tmp.delete()
+            error("SHA-256 mismatch (expected ${expectedSha.take(12)}…, got ${actualSha.take(12)}…).")
+        }
+
+        if (dest.exists()) dest.delete()
+        check(tmp.renameTo(dest)) { "Failed to move verified driver pack into app storage." }
+        DriverPackInfo(
+            id = dest.nameWithoutExtension,
+            name = dest.nameWithoutExtension,
+            targetGpu = "Arm Mali v7/v9/v11 (Pixel 8a Mali-G715)",
+            filePath = dest.absolutePath,
+            active = true
+        )
+    }
+
+    private fun downloadText(urlStr: String): String {
+        val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 15_000
+            readTimeout = 15_000
+        }
+        return try {
+            check(conn.responseCode in 200..299) { "Failed to fetch $urlStr (HTTP ${conn.responseCode})." }
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String? {

@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import com.slateps2.app.core.CoreBridge
 import com.slateps2.app.core.CoreManager
 import com.slateps2.app.data.BiosManager
@@ -66,6 +67,8 @@ fun SlateRoot(
     var activeRom by remember { mutableStateOf<RomItem?>(null) }
     var drivers by remember { mutableStateOf(coreManager.listDriverPacks(settings.activeDriverName)) }
     var cores by remember { mutableStateOf(coreManager.listCoreModules()) }
+    var isDownloadingDriver by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         coreManager.ensureBundledResources()
@@ -199,6 +202,23 @@ fun SlateRoot(
                         biosInfo = biosManager.getInstalledBios()
                     },
                     onImportCoreSo = { pickCoreLauncher.launch(arrayOf("*/*")) },
+                    isDownloadingDriver = isDownloadingDriver,
+                    onFetchMaliSx2 = {
+                        isDownloadingDriver = true
+                        scope.launch {
+                            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                coreManager.fetchMaliSx2Driver()
+                            }
+                            isDownloadingDriver = false
+                            res.onSuccess { pack ->
+                                updateSettings(settings.copy(activeDriverName = pack.name))
+                                drivers = coreManager.listDriverPacks(pack.name)
+                                Toast.makeText(context, "Verified & installed ${pack.name}", Toast.LENGTH_LONG).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "MaliSX2 download failed", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
                     onImportDriverZip = { pickDriverLauncher.launch(arrayOf("application/zip", "*/*")) },
                     onSelectDriver = { drv ->
                         updateSettings(settings.copy(activeDriverName = drv.name))
