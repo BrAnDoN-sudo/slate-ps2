@@ -40,7 +40,8 @@ Android and Windows ship as **separate platform builds** (`.apk` for Android ARM
 - [x] Runnable `core_stub` diagnostic module & automated unit tests
 - [x] Android Jetpack Compose frontend: minimalist dark UI, guided BIOS importer (auto-copy + validate), ROM library, modular core/driver manager, customizable DualShock 2 onscreen overlay with live Edit Mode
 - [x] Windows C++20 host shell + CMake build
-- [ ] **Phase 2:** Pin ARMSX2 submodule, compile `libcore_armsx2.so` (`arm64-v8a`), wire MaliSX2 `.zip` driver hook
+- [x] **Phase 2 (Bridge & CI):** Pinned ARMSX2 commit (`6812270`), real `libretro → ps2core_api` v1 bridge (`libcore_armsx2.so`) verified against mock libretro core, `pcsx2/bios` + `pcsx2/resources` layout alignment, 16 KB ELF page-size alignment, MaliSX2 `v0.8.1` driver pack manifest parser, and manual/tag ARM64 CI workflow (`ci-armsx2-module.yml`)
+- [ ] **Phase 2b:** Run `ci-armsx2-module.yml` on `ubuntu-22.04-arm`, wire Vulkan hw-render context negotiation (`VKLibretro` → `ANativeWindow`), and verify on Pixel 8a
 - [ ] **Phase 3:** Pin PCSX2 submodule, compile `core_pcsx2.dll` (`x86-64`), ship Windows portable release
 - [ ] **Phase 4:** On-device Pixel 8a tuning (MaliSX2 vs system Vulkan driver, thermals, touch latency)
 

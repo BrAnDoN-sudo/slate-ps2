@@ -217,7 +217,7 @@ fun BiosSetupScreen(
         ) {
             Text("Custom Vulkan GPU Driver", color = SlateText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "Optional driver packs stay outside the base APK. On Pixel 8a (Mali-G715 / Tensor G3), importing a compatible MaliSX2 .zip pack can improve compatibility and speed over the system driver.",
+                "Optional driver packs stay outside the base APK. On Pixel 8a (Mali-G715 / Tensor G3), importing MaliSX2 v0.8.1 (malisx2-0.8.1-62af14b8d4.zip, ~4.4 MB) can improve compatibility and speed over the system driver.",
                 color = SlateMuted,
                 fontSize = 12.sp
             )

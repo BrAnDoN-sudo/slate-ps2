@@ -23,21 +23,43 @@ object NativeCoreBridge {
     external fun nativeLoadGame(romPath: String): Int
     external fun nativeRunFrame()
     external fun nativeSetInput(buttons: Int, lx: Float, ly: Float, rx: Float, ry: Float)
+    external fun nativeSetOption(key: String, value: String): Int
+    external fun nativeSaveState(slot: Int): Int
+    external fun nativeLoadState(slot: Int): Int
+    external fun nativeGetTelemetry(): String
     external fun nativeUnloadAndClose()
     external fun nativeValidateBios(path: String): String
 }
 
 class CoreBridge {
-    var activeCoreName: String = "Slate Diagnostic Core (Phase 1)"
+    var activeCoreName: String = "Slate Diagnostic Core"
         private set
 
     fun isUsingNativeBridge(): Boolean = NativeCoreBridge.isNativeLoaded
+
+    fun loadCore(adapterSoPath: String, libretroSoPath: String? = null, displayName: String = "ARMSX2"): Boolean {
+        if (!NativeCoreBridge.isNativeLoaded) return false
+        val ok = NativeCoreBridge.nativeLoadCore(adapterSoPath)
+        if (ok) {
+            if (!libretroSoPath.isNullOrBlank()) {
+                NativeCoreBridge.nativeSetOption("libretro_core_path", libretroSoPath)
+            }
+            activeCoreName = displayName
+        }
+        return ok
+    }
 
     fun pushInput(buttons: Int, lx: Float, ly: Float, rx: Float, ry: Float) {
         if (NativeCoreBridge.isNativeLoaded) {
             NativeCoreBridge.nativeSetInput(buttons, lx, ly, rx, ry)
         }
     }
+
+    fun saveState(slot: Int): Boolean =
+        NativeCoreBridge.isNativeLoaded && NativeCoreBridge.nativeSaveState(slot) == 0
+
+    fun loadState(slot: Int): Boolean =
+        NativeCoreBridge.isNativeLoaded && NativeCoreBridge.nativeLoadState(slot) == 0
 
     fun stepFrame() {
         if (NativeCoreBridge.isNativeLoaded) {

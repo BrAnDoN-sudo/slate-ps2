@@ -6,6 +6,7 @@ add_library(slate_core_common STATIC
     src/rom_scanner.cpp
     src/config_store.cpp
     src/ds2_layout.cpp
+    src/driver_pack.cpp
 )
 
 target_include_directories(slate_core_common PUBLIC

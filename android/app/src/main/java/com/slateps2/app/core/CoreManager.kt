@@ -11,21 +11,35 @@ import java.io.FileOutputStream
 class CoreManager(private val context: Context) {
     val coresDir: File = File(context.filesDir, "cores").apply { mkdirs() }
     val driversDir: File = File(context.filesDir, "drivers").apply { mkdirs() }
+    val systemDir: File = File(context.filesDir, "system").apply { mkdirs() }
+    val resourcesDir: File = File(systemDir, "pcsx2/resources").apply { mkdirs() }
+
+    companion object {
+        const val PINNED_ARMSX2_COMMIT = "68122704675408cfb032120f91aada0998003a91"
+        const val RECOMMENDED_MALISX2_VERSION = "v0.8.1"
+        const val RECOMMENDED_MALISX2_ASSET = "malisx2-0.8.1-62af14b8d4.zip"
+    }
 
     fun listCoreModules(): List<CoreModuleInfo> {
-        val armsx2So = File(coresDir, "libcore_armsx2.so")
+        val libretroSo = File(coresDir, "armsx2_libretro.so")
+        val hasResources = resourcesDir.listFiles()?.isNotEmpty() == true
+        val installed = libretroSo.exists()
+        val note = when {
+            installed && hasResources ->
+                "Ready (${libretroSo.length() / (1024 * 1024)} MB · commit ${PINNED_ARMSX2_COMMIT.take(7)})"
+            installed ->
+                "Core found, but pcsx2/resources/ is empty — import matching resource pack"
+            else ->
+                "Modular pack (${PINNED_ARMSX2_COMMIT.take(7)}) — kept out of base APK. Build via ci-armsx2-module.yml"
+        }
         return listOf(
             CoreModuleInfo(
                 id = "armsx2",
-                displayName = "ARMSX2 Core",
+                displayName = "ARMSX2 Core (libretro)",
                 targetArch = "arm64-v8a",
                 license = "GPL-3.0",
-                installed = armsx2So.exists(),
-                statusNote = if (armsx2So.exists()) {
-                    "Modular core installed (${armsx2So.length() / (1024 * 1024)} MB)"
-                } else {
-                    "Not bundled in base APK — Phase 2 modular pack (libcore_armsx2.so)"
-                }
+                installed = installed,
+                statusNote = note
             ),
             CoreModuleInfo(
                 id = "stub",

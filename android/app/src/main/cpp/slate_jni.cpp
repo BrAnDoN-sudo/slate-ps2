@@ -182,6 +182,48 @@ Java_com_slateps2_app_core_NativeCoreBridge_nativeUnloadAndClose(JNIEnv*, jobjec
     close_core();
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_slateps2_app_core_NativeCoreBridge_nativeSetOption(
+    JNIEnv* env,
+    jobject,
+    jstring jKey,
+    jstring jValue
+) {
+    if (!g_core.vt || !g_core.ctx || !g_core.vt->set_option) return PS2CORE_ERR_NOT_INITIALIZED;
+    const std::string key = jstring_to_std(env, jKey);
+    const std::string val = jstring_to_std(env, jValue);
+    return g_core.vt->set_option(g_core.ctx, key.c_str(), val.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_slateps2_app_core_NativeCoreBridge_nativeSaveState(JNIEnv*, jobject, jint slot) {
+    if (!g_core.vt || !g_core.ctx || !g_core.vt->save_state) return PS2CORE_ERR_NOT_INITIALIZED;
+    return g_core.vt->save_state(g_core.ctx, slot);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_slateps2_app_core_NativeCoreBridge_nativeLoadState(JNIEnv*, jobject, jint slot) {
+    if (!g_core.vt || !g_core.ctx || !g_core.vt->load_state) return PS2CORE_ERR_NOT_INITIALIZED;
+    return g_core.vt->load_state(g_core.ctx, slot);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_slateps2_app_core_NativeCoreBridge_nativeGetTelemetry(JNIEnv* env, jobject) {
+    if (!g_core.vt || !g_core.ctx || !g_core.vt->get_telemetry) {
+        return env->NewStringUTF("0|0|0|stub");
+    }
+    Ps2CoreTelemetry tel{};
+    if (g_core.vt->get_telemetry(g_core.ctx, &tel) != PS2CORE_OK) {
+        return env->NewStringUTF("0|0|0|error");
+    }
+    const std::string packed =
+        std::to_string(tel.fps) + "|" +
+        std::to_string(tel.frame_time_ms) + "|" +
+        std::to_string(tel.frames_rendered) + "|" +
+        (tel.active_driver ? tel.active_driver : "system");
+    return env->NewStringUTF(packed.c_str());
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_slateps2_app_core_NativeCoreBridge_nativeValidateBios(
     JNIEnv* env,

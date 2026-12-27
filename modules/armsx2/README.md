@@ -1,12 +1,21 @@
 # ARMSX2 Modular Core (Phase 2)
 
-Target output: `libcore_armsx2.so` (`arm64-v8a` on Android; optional `core_armsx2.dll` on Windows ARM64).
+`libcore_armsx2.so` is a real **libretro → `ps2core_api` v1 bridge** targeting ARMSX2's official `armsx2_libretro.so` shared library (`arm64-v8a`).
 
-- **Upstream:** https://github.com/ARMSX2/ARMSX2 (GPL-3.0)
-- **Custom Mali GPU driver:** https://github.com/bmdhacks/malisx2 (targets Mali-G715 on Pixel 8a / Tensor G3 plus older/newer Mali GPUs)
+## Pinned Upstream Versions (`upstream.lock.json`)
+- **ARMSX2:** https://github.com/ARMSX2/ARMSX2 (GPL-3.0)
+  - Pinned commit: `68122704675408cfb032120f91aada0998003a91`
+  - Target: `pcsx2-libretro` (`armsx2_libretro.so`, Vulkan ≥ 1.1)
+  - Required directories under `<system_dir>`: `pcsx2/bios` and `pcsx2/resources`
+- **MaliSX2 (Pixel 8a / Mali-G715):** https://github.com/bmdhacks/malisx2
+  - Pinned release: `v0.8.1` (`malisx2-0.8.1-62af14b8d4.zip`, ~4.45 MB)
 
-## Integration Steps (Phase 2)
-1. Add pinned submodule: `git submodule add https://github.com/ARMSX2/ARMSX2.git modules/armsx2/upstream`
-2. Build core library target with Android NDK (`arm64-v8a`, `-DSLATE_BUILD_ARMSX2=ON`)
-3. Implement `init` / `set_surface` / `load_game` / `run_frame` / `set_input` in `armsx2_adapter.cpp`, forwarding `custom_vulkan_driver_path` when the user selects a MaliSX2 or Turnip `.zip` pack.
-4. Package `libcore_armsx2.so` + SHA-256 manifest as a separate GitHub Releases asset so the base Android APK stays lean.
+## Building the Real Upstream Core Module
+Trigger the **`ARMSX2 Module (ARM64)`** GitHub Actions workflow (`.github/workflows/ci-armsx2-module.yml`) via **Actions → Run workflow** to build `armsx2_libretro.so` + `resources/` + SHA-256 checksums on `ubuntu-22.04-arm`.
+
+## Local Adapter Verification
+The adapter itself compiles and is tested end-to-end against a mock `libretro` core inside `tests/test_armsx2_adapter.cpp`, verifying:
+- `pcsx2/bios` & `pcsx2/resources` directory mapping
+- DualShock 2 digital buttons + analog axes + trigger values
+- Custom Vulkan driver metadata handoff
+- Save-state serialize/unserialize round-trips to `slot_N.state`
