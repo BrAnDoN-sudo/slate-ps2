@@ -314,10 +314,10 @@ private fun DPadCluster(
                         val dy = p.y - cy
                         val dead = size.width * 0.12f
                         onDirection(
-                            up = dy < -dead,
-                            down = dy > dead,
-                            left = dx < -dead,
-                            right = dx > dead
+                            dy < -dead,
+                            dy > dead,
+                            dx < -dead,
+                            dx > dead
                         )
                     }
                 }
