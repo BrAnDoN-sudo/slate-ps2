@@ -1,5 +1,7 @@
+#include "audio_sink_android.hpp"
 #include "ps2core/libretro_min.h"
 #include "ps2core/ps2core_api.h"
+#include "vk_presenter.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -76,9 +78,13 @@ struct BridgeState {
     bool hw_render_vulkan = false;
     const retro_hw_render_context_negotiation_interface* vulkan_neg_iface = nullptr;
     retro_hw_render_callback hw_render_cb{};
+    slate::armsx2::VulkanPresenter vk_presenter;
+    slate::armsx2::AudioSink audio_sink;
     uint64_t frames_rendered = 0;
+    uint64_t presented_frames = 0;
     float last_frame_ms = 16.67f;
     double target_fps = 59.94;
+    double sample_rate = 48000.0;
     std::chrono::steady_clock::time_point last_tick{};
 
     void log(Ps2CoreLogLevel lvl, const std::string& msg) const {
@@ -196,17 +202,55 @@ bool retro_env_cb(unsigned cmd, void* data) {
             return true;
         }
 
+        case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: {
+            if (!data) return false;
+            auto* iface = static_cast<retro_hw_render_context_negotiation_interface*>(data);
+            if (iface->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN) {
+                return false;
+            }
+            // ARMSX2 implements v1 create_device (no create_device2/create_instance).
+            iface->interface_version = 1;
+            return true;
+        }
+
+        case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE: {
+            if (!data) return false;
+            void* iface = b->vk_presenter.get_hw_render_interface();
+            if (!iface) return false;
+            *static_cast<void**>(data) = iface;
+            return true;
+        }
+
         default:
             return false;
     }
 }
 
-void retro_video_cb(const void*, unsigned, unsigned, size_t) {
-    // Phase 2b connects Vulkan hw-render context negotiation (`VKLibretro`) to ANativeWindow.
+void retro_video_cb(const void* data, unsigned width, unsigned height, size_t) {
+    BridgeState* b = g_active_bridge;
+    if (!b) return;
+    if (data == RETRO_HW_FRAME_BUFFER_VALID || data == nullptr) {
+        if (b->vk_presenter.is_active()) {
+            if (b->vk_presenter.present_frame(width, height)) {
+                ++b->presented_frames;
+            }
+        }
+    }
 }
 
-void retro_audio_sample_cb(int16_t, int16_t) {}
-size_t retro_audio_batch_cb(const int16_t*, size_t frames) { return frames; }
+void retro_audio_sample_cb(int16_t left, int16_t right) {
+    BridgeState* b = g_active_bridge;
+    if (!b) return;
+    const int16_t sample[2] = {left, right};
+    b->audio_sink.write(sample, 1);
+}
+
+size_t retro_audio_batch_cb(const int16_t* data, size_t frames) {
+    BridgeState* b = g_active_bridge;
+    if (!b) return frames;
+    return b->audio_sink.write(data, frames);
+}
+
 void retro_input_poll_cb(void) {}
 
 int16_t retro_axis_from_float(float v) {
@@ -438,7 +482,34 @@ Ps2CoreStatus PS2CORE_CALL armsx2_init(Ps2CoreContext* ctx, const Ps2CoreConfig*
 
 Ps2CoreStatus PS2CORE_CALL armsx2_set_surface(Ps2CoreContext* ctx, const Ps2CoreSurface* surface) {
     if (!ctx || !surface) return PS2CORE_ERR_INVALID_ARG;
-    ctx->state.surface = *surface;
+    BridgeState& b = ctx->state;
+    b.surface = *surface;
+    if (b.vk_presenter.is_active()) {
+        if (surface->native_window) {
+            b.vk_presenter.resize_surface(surface->native_window, surface->width, surface->height);
+        } else {
+            if (b.hw_render_cb.context_destroy) {
+                g_active_bridge = &b;
+                b.hw_render_cb.context_destroy();
+            }
+            b.vk_presenter.shutdown();
+        }
+    } else if (b.game_loaded && b.hw_render_vulkan && surface->native_window) {
+        if (b.vk_presenter.initialize(
+                surface->native_window,
+                surface->width,
+                surface->height,
+                b.active_driver == "system" ? "" : b.active_driver,
+                b.vulkan_neg_iface,
+                b.callbacks.log,
+                b.callbacks.user_data
+            )) {
+            if (b.hw_render_cb.context_reset) {
+                g_active_bridge = &b;
+                b.hw_render_cb.context_reset();
+            }
+        }
+    }
     return PS2CORE_OK;
 }
 
@@ -459,17 +530,46 @@ Ps2CoreStatus PS2CORE_CALL armsx2_load_game(Ps2CoreContext* ctx, const char* rom
     if (b.retro.get_system_av_info) {
         b.retro.get_system_av_info(&av);
         if (av.timing.fps > 1.0) b.target_fps = av.timing.fps;
+        if (av.timing.sample_rate > 1000.0) b.sample_rate = av.timing.sample_rate;
     }
+
+    // Bring up shared Vulkan context + swapchain and fire context_reset so ARMSX2 unblocks MTGS.
+    if (b.hw_render_vulkan && b.surface.native_window) {
+        if (b.vk_presenter.initialize(
+                b.surface.native_window,
+                b.surface.width,
+                b.surface.height,
+                b.active_driver == "system" ? "" : b.active_driver,
+                b.vulkan_neg_iface,
+                b.callbacks.log,
+                b.callbacks.user_data
+            )) {
+            if (b.hw_render_cb.context_reset) {
+                b.hw_render_cb.context_reset();
+            }
+        }
+    }
+
+    b.audio_sink.open(static_cast<int32_t>(b.sample_rate));
 
     b.game_loaded = true;
     b.paused = false;
     b.frames_rendered = 0;
+    b.presented_frames = 0;
     return PS2CORE_OK;
 }
 
 Ps2CoreStatus PS2CORE_CALL armsx2_unload_game(Ps2CoreContext* ctx) {
     if (!ctx) return PS2CORE_ERR_INVALID_ARG;
     BridgeState& b = ctx->state;
+    b.audio_sink.close();
+    if (b.vk_presenter.is_active()) {
+        if (b.hw_render_cb.context_destroy) {
+            g_active_bridge = &b;
+            b.hw_render_cb.context_destroy();
+        }
+        b.vk_presenter.shutdown();
+    }
     if (b.game_loaded && b.retro.unload_game) {
         g_active_bridge = &b;
         b.retro.unload_game();
