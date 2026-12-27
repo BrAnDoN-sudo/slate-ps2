@@ -5,6 +5,7 @@ plugins {
 }
 
 val enableNative: Boolean = (findProperty("slate.enableNative")?.toString()?.toBoolean() == true)
+val includeStubCore: Boolean = (findProperty("slate.includeStubCore")?.toString()?.toBooleanStrictOrNull() ?: true)
 
 android {
     namespace = "com.slateps2.app"
@@ -18,6 +19,7 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "INCLUDE_STUB_CORE", "$includeStubCore")
 
         // Strictly ARM64-only: never bundle x86, x86_64, armeabi-v7a, or desktop PCSX2 code.
         ndk {
@@ -28,7 +30,10 @@ android {
             externalNativeBuild {
                 cmake {
                     cppFlags += listOf("-std=c++20", "-O2", "-Wall")
-                    arguments += listOf("-DANDROID_STL=c++_shared")
+                    arguments += listOf(
+                        "-DANDROID_STL=c++_shared",
+                        "-DSLATE_BUILD_STUB=${if (includeStubCore) "ON" else "OFF"}"
+                    )
                 }
             }
         }

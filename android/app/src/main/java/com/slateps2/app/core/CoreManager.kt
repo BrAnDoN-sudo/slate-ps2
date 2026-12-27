@@ -104,16 +104,20 @@ class CoreManager(private val context: Context) {
                 license = "GPL-3.0",
                 installed = armsx2Available,
                 statusNote = armsx2Note
-            ),
-            CoreModuleInfo(
-                id = "stub",
-                displayName = "Slate Diagnostic Core",
-                targetArch = "arm64-v8a",
-                license = "GPL-3.0",
-                installed = true,
-                statusNote = "Built-in test core to verify BIOS, ROM picker, and DualShock 2 controls"
             )
         )
+        if (com.slateps2.app.BuildConfig.INCLUDE_STUB_CORE) {
+            modules.add(
+                CoreModuleInfo(
+                    id = "stub",
+                    displayName = "Slate Diagnostic Core",
+                    targetArch = "arm64-v8a",
+                    license = "GPL-3.0",
+                    installed = true,
+                    statusNote = "Built-in test core to verify BIOS, ROM picker, and DualShock 2 controls"
+                )
+            )
+        }
 
         // Include any additional user-imported .so modular cores so users can switch freely.
         coresDir.listFiles { f ->
@@ -136,16 +140,16 @@ class CoreManager(private val context: Context) {
 
     fun resolveCoreSelection(preferredId: String, overrideId: String? = null): ResolvedCore {
         val requested = overrideId?.takeIf { it.isNotBlank() } ?: preferredId
-        // Use bare sonames for APK-bundled libraries so dlopen works when extractNativeLibs=false.
-        val stub = ResolvedCore(
-            id = "stub",
-            displayName = "Slate Diagnostic Core",
-            adapterSoPath = "libcore_stub.so",
-            engineSoPath = null,
-            isBundled = true
-        )
 
-        if (requested == "stub") return stub
+        if (com.slateps2.app.BuildConfig.INCLUDE_STUB_CORE && requested == "stub") {
+            return ResolvedCore(
+                id = "stub",
+                displayName = "Slate Diagnostic Core",
+                adapterSoPath = "libcore_stub.so",
+                engineSoPath = null,
+                isBundled = true
+            )
+        }
 
         if (requested.startsWith("custom:")) {
             val base = requested.removePrefix("custom:")
@@ -182,7 +186,23 @@ class CoreManager(private val context: Context) {
             )
         }
 
-        return stub
+        return if (com.slateps2.app.BuildConfig.INCLUDE_STUB_CORE) {
+            ResolvedCore(
+                id = "stub",
+                displayName = "Slate Diagnostic Core",
+                adapterSoPath = "libcore_stub.so",
+                engineSoPath = null,
+                isBundled = true
+            )
+        } else {
+            ResolvedCore(
+                id = "armsx2",
+                displayName = "ARMSX2",
+                adapterSoPath = "libcore_armsx2.so",
+                engineSoPath = BUNDLED_ARMSX2_NAME,
+                isBundled = true
+            )
+        }
     }
 
     fun listDriverPacks(activeDriverName: String): List<DriverPackInfo> {

@@ -34,7 +34,7 @@ object NativeCoreBridge {
 }
 
 class CoreBridge {
-    var activeCoreName: String = "Slate Diagnostic Core"
+    var activeCoreName: String = "ARMSX2"
         private set
 
     fun isUsingNativeBridge(): Boolean = NativeCoreBridge.isNativeLoaded
