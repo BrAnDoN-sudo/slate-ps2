@@ -165,6 +165,9 @@ struct VulkanPresenter::Impl {
     VkImage pending_image = VK_NULL_HANDLE;
     VkImageLayout pending_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkExtent2D pending_extent{};
+    uint32_t last_src_width = 0;
+    uint32_t last_src_height = 0;
+    uint32_t frame_ring_count = 0;
     std::vector<VkSemaphore> pending_wait_sems;
     std::vector<VkCommandBuffer> pending_cmds;
     VkSemaphore pending_signal_sem = VK_NULL_HANDLE;
@@ -247,7 +250,9 @@ struct VulkanPresenter::Impl {
         sci.imageArrayLayers = 1;
         sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        sci.preTransform = caps.currentTransform;
+        sci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : caps.currentTransform;
         sci.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
             ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
             : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
@@ -263,15 +268,17 @@ struct VulkanPresenter::Impl {
         vkGetSwapchainImagesKHR(device, swapchain, &actual, nullptr);
         swap_images.resize(actual);
         vkGetSwapchainImagesKHR(device, swapchain, &actual, swap_images.data());
+        frame_ring_count = std::min<uint32_t>(actual, kMaxFrames);
 
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         pci.queueFamilyIndex = queue_family;
         if (vkCreateCommandPool(device, &pci, nullptr, &cmd_pool) != VK_SUCCESS) {
+            log(PS2CORE_LOG_ERROR, "vkCreateCommandPool failed.");
             return false;
         }
 
-        for (uint32_t i = 0; i < swap_images.size() && i < kMaxFrames; ++i) {
+        for (uint32_t i = 0; i < frame_ring_count; ++i) {
             VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
             ai.commandPool = cmd_pool;
             ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -287,12 +294,17 @@ struct VulkanPresenter::Impl {
             vkCreateFence(device, &fci, nullptr, &frames[i].fence);
         }
         sync_index = 0;
-        return true;
+        return frame_ring_count > 0;
     }
 
     static void cb_set_image(void* h, const RetroVulkanImage* img, uint32_t num_sem, const VkSemaphore* sems, uint32_t) {
         auto* self = static_cast<Impl*>(h);
-        if (!self || !img) return;
+        if (!self) return;
+        if (!img) {
+            self->pending_image = VK_NULL_HANDLE;
+            self->pending_wait_sems.clear();
+            return;
+        }
         self->pending_image = img->create_info.image;
         self->pending_layout = img->image_layout;
         self->pending_extent = self->extent;
@@ -309,8 +321,8 @@ struct VulkanPresenter::Impl {
 
     static uint32_t cb_get_sync_index_mask(void* h) {
         auto* self = static_cast<Impl*>(h);
-        if (!self || self->swap_images.empty()) return 1u;
-        return (1u << static_cast<uint32_t>(self->swap_images.size())) - 1u;
+        if (!self || self->frame_ring_count == 0) return 1u;
+        return (1u << self->frame_ring_count) - 1u;
     }
 
     static void cb_set_cmd_buffers(void* h, uint32_t num_cmd, const VkCommandBuffer* cmds) {
@@ -355,6 +367,7 @@ VulkanPresenter::~VulkanPresenter() {
 
 bool VulkanPresenter::is_supported() const { return true; }
 bool VulkanPresenter::is_active() const { return impl_->active; }
+bool VulkanPresenter::has_image() const { return impl_->pending_image != VK_NULL_HANDLE; }
 std::string VulkanPresenter::active_driver_name() const { return impl_->driver_name; }
 
 bool VulkanPresenter::initialize(
@@ -475,7 +488,8 @@ bool VulkanPresenter::initialize(
             device_ready = true;
             impl_->log(PS2CORE_LOG_INFO, "Negotiated shared VkDevice with ARMSX2 GSDeviceVK.");
         } else {
-            impl_->log(PS2CORE_LOG_WARN, "ARMSX2 create_device returned false; falling back to default device.");
+            impl_->log(PS2CORE_LOG_ERROR, "ARMSX2 create_device returned false; cannot share VkDevice.");
+            return false;
         }
     }
 
@@ -577,9 +591,9 @@ void* VulkanPresenter::get_hw_render_interface() {
 }
 
 bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
-    if (!impl_->active || impl_->swap_images.empty()) return false;
+    if (!impl_->active || impl_->frame_ring_count == 0 || impl_->swap_images.empty()) return false;
 
-    FrameSync& fs = impl_->frames[impl_->sync_index % kMaxFrames];
+    FrameSync& fs = impl_->frames[impl_->sync_index % impl_->frame_ring_count];
     impl_->vkWaitForFences(impl_->device, 1, &fs.fence, VK_TRUE, UINT64_MAX);
     impl_->vkResetFences(impl_->device, 1, &fs.fence);
 
@@ -592,7 +606,13 @@ bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
         return impl_->create_swapchain(impl_->extent.width, impl_->extent.height);
     }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+        impl_->log(PS2CORE_LOG_ERROR, "vkAcquireNextImageKHR failed: " + std::to_string(static_cast<int>(acq)));
         return false;
+    }
+
+    if (src_width > 0 && src_height > 0) {
+        impl_->last_src_width = src_width;
+        impl_->last_src_height = src_height;
     }
 
     VkImage dst = impl_->swap_images[image_index];
@@ -618,28 +638,88 @@ bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
         0, 0, nullptr, 0, nullptr, 1, &to_dst
     );
 
+    // Clear swapchain image to dark slate so pillarbox/letterbox bars stay clean.
+    VkClearColorValue clear{{0.043f, 0.051f, 0.063f, 1.0f}};
+    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    impl_->vkCmdClearColorImage(fs.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
+
     if (impl_->pending_image != VK_NULL_HANDLE) {
-        const uint32_t bw = src_width > 0 ? src_width : impl_->pending_extent.width;
-        const uint32_t bh = src_height > 0 ? src_height : impl_->pending_extent.height;
+        const uint32_t bw = std::max(1u, impl_->last_src_width > 0 ? impl_->last_src_width : impl_->pending_extent.width);
+        const uint32_t bh = std::max(1u, impl_->last_src_height > 0 ? impl_->last_src_height : impl_->pending_extent.height);
+        const VkImageLayout src_layout = impl_->pending_layout;
+        const bool need_transition =
+            src_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL &&
+            src_layout != VK_IMAGE_LAYOUT_GENERAL;
+
+        // Vulkan spec requires TRANSFER_SRC_OPTIMAL or GENERAL for vkCmdBlitImage.
+        if (need_transition) {
+            VkImageMemoryBarrier src_to_transfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            src_to_transfer.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+            src_to_transfer.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            src_to_transfer.oldLayout = src_layout;
+            src_to_transfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            src_to_transfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            src_to_transfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            src_to_transfer.image = impl_->pending_image;
+            src_to_transfer.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            impl_->vkCmdPipelineBarrier(
+                fs.cmd,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, 0, nullptr, 0, nullptr, 1, &src_to_transfer
+            );
+        }
+
+        // Aspect-ratio-preserving center-fit destination rect.
+        const float dst_w = static_cast<float>(std::max(1u, impl_->extent.width));
+        const float dst_h = static_cast<float>(std::max(1u, impl_->extent.height));
+        const float src_aspect = static_cast<float>(bw) / static_cast<float>(bh);
+        const float dst_aspect = dst_w / dst_h;
+        int32_t out_x = 0, out_y = 0;
+        int32_t out_w = static_cast<int32_t>(dst_w);
+        int32_t out_h = static_cast<int32_t>(dst_h);
+        if (src_aspect > dst_aspect) {
+            out_h = std::max(1, static_cast<int32_t>(dst_w / src_aspect));
+            out_y = (static_cast<int32_t>(dst_h) - out_h) / 2;
+        } else {
+            out_w = std::max(1, static_cast<int32_t>(dst_h * src_aspect));
+            out_x = (static_cast<int32_t>(dst_w) - out_w) / 2;
+        }
+
         VkImageBlit blit{};
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[0] = {0, 0, 0};
         blit.srcOffsets[1] = {static_cast<int32_t>(bw), static_cast<int32_t>(bh), 1};
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        blit.dstOffsets[1] = {
-            static_cast<int32_t>(impl_->extent.width),
-            static_cast<int32_t>(impl_->extent.height),
-            1
-        };
+        blit.dstOffsets[0] = {out_x, out_y, 0};
+        blit.dstOffsets[1] = {out_x + out_w, out_y + out_h, 1};
         impl_->vkCmdBlitImage(
             fs.cmd,
-            impl_->pending_image, impl_->pending_layout,
-            dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            impl_->pending_image,
+            need_transition ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : src_layout,
+            dst,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             1, &blit, VK_FILTER_LINEAR
         );
-    } else {
-        VkClearColorValue clear{{0.043f, 0.051f, 0.063f, 1.0f}};
-        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        impl_->vkCmdClearColorImage(fs.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
+
+        // Restore ARMSX2's expected layout so cached-frame replays stay spec-compliant.
+        if (need_transition) {
+            VkImageMemoryBarrier src_restore{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            src_restore.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            src_restore.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            src_restore.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            src_restore.newLayout = src_layout;
+            src_restore.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            src_restore.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            src_restore.image = impl_->pending_image;
+            src_restore.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            impl_->vkCmdPipelineBarrier(
+                fs.cmd,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+                0, 0, nullptr, 0, nullptr, 1, &src_restore
+            );
+        }
     }
 
     // Transition swapchain image TRANSFER_DST_OPTIMAL -> PRESENT_SRC_KHR
@@ -692,7 +772,9 @@ bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
     si.signalSemaphoreCount = static_cast<uint32_t>(sig_sems.size());
     si.pSignalSemaphores = sig_sems.data();
 
-    if (impl_->vkQueueSubmit(impl_->queue, 1, &si, fs.fence) != VK_SUCCESS) {
+    const VkResult sub = impl_->vkQueueSubmit(impl_->queue, 1, &si, fs.fence);
+    if (sub != VK_SUCCESS) {
+        impl_->log(PS2CORE_LOG_ERROR, "vkQueueSubmit failed: " + std::to_string(static_cast<int>(sub)));
         return false;
     }
 
@@ -702,9 +784,18 @@ bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
     pi.swapchainCount = 1;
     pi.pSwapchains = &impl_->swapchain;
     pi.pImageIndices = &image_index;
-    impl_->vkQueuePresentKHR(impl_->queue, &pi);
+    const VkResult pres = impl_->vkQueuePresentKHR(impl_->queue, &pi);
+    if (pres == VK_ERROR_OUT_OF_DATE_KHR) {
+        impl_->destroy_swapchain();
+        impl_->create_swapchain(impl_->extent.width, impl_->extent.height);
+    } else if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
+        impl_->log(PS2CORE_LOG_ERROR, "vkQueuePresentKHR failed: " + std::to_string(static_cast<int>(pres)));
+        return false;
+    }
 
-    impl_->sync_index = (impl_->sync_index + 1) % static_cast<uint32_t>(impl_->swap_images.size());
+    if (impl_->frame_ring_count > 0) {
+        impl_->sync_index = (impl_->sync_index + 1) % impl_->frame_ring_count;
+    }
     return true;
 }
 
@@ -734,6 +825,13 @@ void VulkanPresenter::shutdown() {
     impl_->device = VK_NULL_HANDLE;
     impl_->queue = VK_NULL_HANDLE;
     impl_->surface = VK_NULL_HANDLE;
+    impl_->pending_image = VK_NULL_HANDLE;
+    impl_->pending_wait_sems.clear();
+    impl_->pending_cmds.clear();
+    impl_->pending_signal_sem = VK_NULL_HANDLE;
+    impl_->last_src_width = 0;
+    impl_->last_src_height = 0;
+    impl_->frame_ring_count = 0;
     impl_->neg_iface = nullptr;
     impl_->core_created_device = false;
     impl_->active = false;
@@ -751,6 +849,7 @@ VulkanPresenter::~VulkanPresenter() { delete impl_; }
 
 bool VulkanPresenter::is_supported() const { return false; }
 bool VulkanPresenter::is_active() const { return false; }
+bool VulkanPresenter::has_image() const { return false; }
 std::string VulkanPresenter::active_driver_name() const { return impl_->driver_name; }
 
 bool VulkanPresenter::initialize(

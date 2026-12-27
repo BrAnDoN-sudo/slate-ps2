@@ -21,7 +21,15 @@ struct LoadedCore {
 };
 
 LoadedCore g_core;
+ANativeWindow* g_window = nullptr;
 std::string g_last_error;
+
+void release_window() {
+    if (g_window) {
+        ANativeWindow_release(g_window);
+        g_window = nullptr;
+    }
+}
 
 void PS2CORE_CALL jni_log_cb(Ps2CoreLogLevel level, const char* msg, void*) {
     const int prio = (level == PS2CORE_LOG_ERROR) ? ANDROID_LOG_ERROR
@@ -49,6 +57,7 @@ void close_core() {
         dlclose(g_core.handle);
     }
     g_core = {};
+    release_window();
 }
 
 } // namespace
@@ -160,10 +169,14 @@ Java_com_slateps2_app_core_NativeCoreBridge_nativeSetSurface(
     jint height
 ) {
     if (!g_core.vt || !g_core.ctx) return PS2CORE_ERR_NOT_INITIALIZED;
-    ANativeWindow* win = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
-    Ps2CoreSurface s{win, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 60.0f};
+    ANativeWindow* new_win = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
+    ANativeWindow* old_win = g_window;
+    g_window = new_win;
+    Ps2CoreSurface s{g_window, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 60.0f};
     const Ps2CoreStatus st = g_core.vt->set_surface(g_core.ctx, &s);
-    if (win) ANativeWindow_release(win);
+    if (old_win) {
+        ANativeWindow_release(old_win);
+    }
     return st;
 }
 
