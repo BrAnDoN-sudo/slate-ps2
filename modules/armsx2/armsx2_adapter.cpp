@@ -485,16 +485,17 @@ Ps2CoreStatus PS2CORE_CALL armsx2_set_surface(Ps2CoreContext* ctx, const Ps2Core
     BridgeState& b = ctx->state;
     b.surface = *surface;
     if (b.vk_presenter.is_active()) {
-        if (surface->native_window) {
+        if (surface->native_window && surface->width > 0 && surface->height > 0) {
             b.vk_presenter.resize_surface(surface->native_window, surface->width, surface->height);
-        } else {
+        } else if (!surface->native_window) {
             if (b.hw_render_cb.context_destroy) {
                 g_active_bridge = &b;
                 b.hw_render_cb.context_destroy();
             }
             b.vk_presenter.shutdown();
         }
-    } else if (b.game_loaded && b.hw_render_vulkan && surface->native_window) {
+    } else if (b.game_loaded && b.hw_render_vulkan && surface->native_window &&
+               surface->width > 0 && surface->height > 0) {
         if (b.vk_presenter.initialize(
                 surface->native_window,
                 surface->width,
@@ -534,7 +535,7 @@ Ps2CoreStatus PS2CORE_CALL armsx2_load_game(Ps2CoreContext* ctx, const char* rom
     }
 
     // Bring up shared Vulkan context + swapchain and fire context_reset so ARMSX2 unblocks MTGS.
-    if (b.hw_render_vulkan && b.surface.native_window) {
+    if (b.hw_render_vulkan && b.surface.native_window && b.surface.width > 0 && b.surface.height > 0) {
         if (b.vk_presenter.initialize(
                 b.surface.native_window,
                 b.surface.width,
@@ -548,6 +549,9 @@ Ps2CoreStatus PS2CORE_CALL armsx2_load_game(Ps2CoreContext* ctx, const char* rom
                 b.hw_render_cb.context_reset();
             }
         }
+    } else if (b.hw_render_vulkan) {
+        b.log(PS2CORE_LOG_ERROR, "Vulkan requested but ANativeWindow surface is not ready (" +
+            std::to_string(b.surface.width) + "x" + std::to_string(b.surface.height) + ").");
     }
 
     b.audio_sink.open(static_cast<int32_t>(b.sample_rate));
@@ -591,6 +595,7 @@ Ps2CoreStatus PS2CORE_CALL armsx2_reset(Ps2CoreContext* ctx) {
     g_active_bridge = &b;
     b.retro.reset();
     b.frames_rendered = 0;
+    b.presented_frames = 0;
     return PS2CORE_OK;
 }
 
@@ -607,6 +612,14 @@ Ps2CoreStatus PS2CORE_CALL armsx2_run_frame(Ps2CoreContext* ctx) {
     b.last_tick = now;
     if (dt > 0.01f && dt < 1000.0f) b.last_frame_ms = dt;
     ++b.frames_rendered;
+    if (b.frames_rendered == 60 && (b.presented_frames == 0 || !b.vk_presenter.has_image())) {
+        b.log(PS2CORE_LOG_ERROR,
+            "60f: pres=" + std::to_string(b.presented_frames) +
+            " hw_vk=" + std::to_string(b.hw_render_vulkan ? 1 : 0) +
+            " vk_act=" + std::to_string(b.vk_presenter.is_active() ? 1 : 0) +
+            " img=" + std::to_string(b.vk_presenter.has_image() ? 1 : 0) +
+            " surf=" + std::to_string(b.surface.width) + "x" + std::to_string(b.surface.height));
+    }
     return PS2CORE_OK;
 }
 

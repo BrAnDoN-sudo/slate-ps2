@@ -30,6 +30,7 @@ public:
 
     bool is_supported() const;
     bool is_active() const;
+    bool has_image() const;
 
     bool initialize(
         void* native_window,

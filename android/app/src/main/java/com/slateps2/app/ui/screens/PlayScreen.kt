@@ -162,8 +162,13 @@ fun PlayScreen(
                 coreBridge.stepFrame()
             }
             val parts = coreBridge.getTelemetry().split("|")
+            val nativeErr = coreBridge.getLastError()
             if (parts.size >= 4) {
-                telemetryText = "f=${parts[2]} · ${parts[3]}"
+                telemetryText = if (nativeErr.isNotBlank()) {
+                    "f=${parts[2]} · ERR: $nativeErr"
+                } else {
+                    "f=${parts[2]} · ${parts[3]}"
+                }
             }
             delay(16L)
         }
@@ -172,7 +177,7 @@ fun PlayScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SlateBg)
+            .background(if (nativeReady) Color.Transparent else SlateBg)
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -181,11 +186,13 @@ fun PlayScreen(
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
                             pendingSurface = holder.surface
-                            surfaceWidth = width
-                            surfaceHeight = height
-                            surfaceReady = true
-                            if (nativeReady) {
-                                coreBridge.setSurface(holder.surface, width, height)
+                            if (width > 0 && height > 0) {
+                                surfaceWidth = width
+                                surfaceHeight = height
+                                surfaceReady = true
+                                if (nativeReady) {
+                                    coreBridge.setSurface(holder.surface, width, height)
+                                }
                             }
                         }
 
@@ -193,13 +200,16 @@ fun PlayScreen(
                             pendingSurface = holder.surface
                             surfaceWidth = width
                             surfaceHeight = height
-                            if (nativeReady) {
-                                coreBridge.setSurface(holder.surface, width, height)
+                            if (width > 0 && height > 0) {
+                                if (!surfaceReady) {
+                                    surfaceReady = true
+                                } else if (nativeReady) {
+                                    coreBridge.setSurface(holder.surface, width, height)
+                                }
                             }
                         }
 
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            surfaceReady = false
                             pendingSurface = null
                             coreBridge.setSurface(null, 0, 0)
                         }
