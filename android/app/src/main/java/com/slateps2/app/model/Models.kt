@@ -54,6 +54,7 @@ data class AppSettings(
     val vsyncEnabled: Boolean = true,
     val frameLimitEnabled: Boolean = true,
     val widescreenPatch: Boolean = false,
+    val showTouchControls: Boolean = true,
     val autoHideTouchControls: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val activeDriverName: String = "System Vulkan",

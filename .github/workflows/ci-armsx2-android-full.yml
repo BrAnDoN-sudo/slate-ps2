@@ -109,11 +109,11 @@ jobs:
 
       - name: Unit tests (JVM)
         working-directory: android
-        run: gradle testDebugUnitTest --no-daemon
+        run: gradle testDebugUnitTest -Pslate.includeStubCore=false --no-daemon
 
-      - name: Build Full ARM64 APK (bundled ARMSX2 + 16K aligned)
+      - name: Build Full ARM64 APK (bundled ARMSX2, no diagnostic core, 16K aligned)
         working-directory: android
-        run: gradle assembleDebug -Pslate.enableNative=true --no-daemon
+        run: gradle assembleDebug -Pslate.enableNative=true -Pslate.includeStubCore=false --no-daemon
 
       - name: Upload Full APK artifact
         uses: actions/upload-artifact@v4

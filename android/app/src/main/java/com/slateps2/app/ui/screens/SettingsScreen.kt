@@ -60,7 +60,11 @@ fun SettingsScreen(
 
         SectionCard("Emulation Core") {
             Text(
-                "ARMSX2 is selected by default. Switch here if you prefer the diagnostic core or another imported ARM64 .so module.",
+                if (com.slateps2.app.BuildConfig.INCLUDE_STUB_CORE) {
+                    "ARMSX2 is selected by default. Switch here if you prefer the diagnostic core or another imported ARM64 .so module."
+                } else {
+                    "ARMSX2 is bundled and selected by default. Import another ARM64 .so module in Setup to switch cores."
+                },
                 color = SlateMuted,
                 fontSize = 12.sp
             )
@@ -175,6 +179,9 @@ fun SettingsScreen(
                 valueRange = 0.02f..0.35f,
                 colors = SliderDefaults.colors(thumbColor = SlateAccent, activeTrackColor = SlateAccent)
             )
+            ToggleRow("Show onscreen controls", settings.showTouchControls) {
+                onSettingsChange(settings.copy(showTouchControls = it))
+            }
             ToggleRow("Auto-hide when gamepad connects", settings.autoHideTouchControls) {
                 onSettingsChange(settings.copy(autoHideTouchControls = it))
             }
