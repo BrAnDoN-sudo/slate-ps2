@@ -1,0 +1,32 @@
+name: Windows x86-64
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ "windows/**", "core-api/**", "core-common/**", "modules/stub/**", "modules/pcsx2/**" ]
+  pull_request:
+    paths: [ "windows/**", "core-api/**", "core-common/**", "modules/stub/**", "modules/pcsx2/**" ]
+
+jobs:
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DSLATE_BUILD_TESTS=ON -DSLATE_BUILD_HOST=ON -DSLATE_BUILD_STUB=ON
+      - name: Build Release
+        run: cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/windows/Release/slate_host.exe dist/
+          Copy-Item build/modules/stub/Release/core_stub.dll dist/
+          Compress-Archive -Path dist/* -DestinationPath slate-ps2-windows-x64.zip
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slate-ps2-windows-x64
+          path: slate-ps2-windows-x64.zip

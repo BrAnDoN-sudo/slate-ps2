@@ -1,0 +1,32 @@
+name: Android ARM64
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ "android/**", "core-api/**", "core-common/**" ]
+  pull_request:
+    paths: [ "android/**", "core-api/**", "core-common/**" ]
+
+jobs:
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+      - name: Unit tests (JVM)
+        working-directory: android
+        run: gradle testDebugUnitTest --no-daemon
+      - name: Build ARM64 debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slate-ps2-android-arm64-debug
+          path: android/app/build/outputs/apk/debug/*.apk

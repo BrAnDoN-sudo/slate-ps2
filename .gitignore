@@ -1,0 +1,47 @@
+# Build outputs
+build/
+build-*/
+cmake-build-*/
+out/
+dist/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.dylib
+*.exe
+*.pdb
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/**/build/
+android/.idea/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# IDEs / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Never commit copyrighted BIOS dumps, ROMs, or memory cards!
+*.bin
+*.iso
+*.chd
+*.cso
+*.cue
+*.elf
+*.ps2
+*.sav
+bios/
+roms/
+memcards/
+savestates/
+drivers/*.zip
