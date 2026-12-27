@@ -1,0 +1,93 @@
+name: ARMSX2 Module (ARM64)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "armsx2-*"
+
+jobs:
+  build-armsx2-libretro:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 90
+    env:
+      ARMSX2_REPO: https://github.com/ARMSX2/ARMSX2.git
+      ARMSX2_COMMIT: "68122704675408cfb032120f91aada0998003a91"
+
+    steps:
+      - name: Checkout SlatePS2
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned ARMSX2 upstream
+        run: |
+          git init modules/armsx2/upstream
+          git -C modules/armsx2/upstream remote add origin "$ARMSX2_REPO"
+          git -C modules/armsx2/upstream fetch --depth=1 origin "$ARMSX2_COMMIT"
+          git -C modules/armsx2/upstream checkout "$ARMSX2_COMMIT"
+
+      - name: Install build dependencies
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          sudo apt-add-repository -n 'deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-17 main'
+          sudo apt-get update
+          sudo apt-get -y install \
+            build-essential ccache clang-17 cmake curl git lld-17 llvm-17 ninja-build nasm patchelf pkg-config zstd zlib1g-dev \
+            libasound2-dev libaio-dev libcurl4-openssl-dev libdbus-1-dev libdrm-dev libegl-dev libevdev-dev libgbm-dev \
+            libgudev-1.0-dev libinput-dev libopengl-dev libpcap-dev libpipewire-0.3-dev libpulse-dev libssl-dev libudev-dev \
+            libwayland-dev libx11-dev
+
+      - name: Cache ARMSX2 static dependencies
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: ~/deps
+          key: armsx2-arm64-static-deps-${{ env.ARMSX2_COMMIT }}
+
+      - name: Build ARMSX2 static dependencies
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        working-directory: modules/armsx2/upstream
+        run: ARMSX2_DEPS_STATIC=1 .github/workflows/scripts/linux/build-dependencies-runner.sh "$HOME/deps"
+
+      - name: Configure armsx2_libretro
+        working-directory: modules/armsx2/upstream
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
+            -DCMAKE_PREFIX_PATH="$HOME/deps" \
+            -DCMAKE_C_COMPILER=clang-17 \
+            -DCMAKE_CXX_COMPILER=clang++-17 \
+            -DCMAKE_EXE_LINKER_FLAGS_INIT="-fuse-ld=lld" \
+            -DCMAKE_MODULE_LINKER_FLAGS_INIT="-fuse-ld=lld" \
+            -DCMAKE_SHARED_LINKER_FLAGS_INIT="-fuse-ld=lld" \
+            -DENABLE_QT_UI=OFF \
+            -DENABLE_SDL_FRONTEND=OFF \
+            -DENABLE_LIBRETRO=ON \
+            -DENABLE_GSRUNNER=OFF \
+            -DENABLE_TESTS=OFF \
+            -DENABLE_RECOMPILER_TEST_HOOKS=OFF \
+            -DENABLE_SETCAP=OFF \
+            -DUSE_BACKTRACE=OFF \
+            -DX11_API=OFF \
+            -DWAYLAND_API=OFF \
+            -DDISABLE_ADVANCE_SIMD=TRUE \
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+
+      - name: Build pcsx2-libretro
+        working-directory: modules/armsx2/upstream/build
+        run: ninja pcsx2-libretro
+
+      - name: Package modular core pack + SHA-256
+        run: |
+          mkdir -p dist/pcsx2
+          cp modules/armsx2/upstream/build/pcsx2-libretro/armsx2_libretro.so dist/
+          llvm-strip-17 --strip-unneeded dist/armsx2_libretro.so || strip --strip-unneeded dist/armsx2_libretro.so
+          cp -r modules/armsx2/upstream/bin/resources dist/pcsx2/resources
+          (cd dist && sha256sum armsx2_libretro.so > armsx2_libretro.so.sha256)
+          tar -C dist -czf slate-armsx2-arm64-module.tar.gz armsx2_libretro.so armsx2_libretro.so.sha256 pcsx2/resources
+
+      - name: Upload modular ARMSX2 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slate-armsx2-arm64-module
+          path: slate-armsx2-arm64-module.tar.gz

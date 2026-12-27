@@ -1,27 +1,306 @@
+#include "ps2core/libretro_min.h"
 #include "ps2core/ps2core_api.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
-/*
- * Phase 2 integration scaffold for ARMSX2 (https://github.com/ARMSX2/ARMSX2, GPL-3.0).
- *
- * When SLATE_BUILD_ARMSX2=ON and the pinned ARMSX2 git submodule is present under
- * modules/armsx2/upstream, this adapter will wrap ARMSX2's VMManager, Vulkan GS
- * renderer (with optional MaliSX2 / Turnip libvulkan path), AAudio/Oboe sink,
- * and DualShock 2 pad state behind ps2core_api v1.
- */
-struct Ps2CoreContext {
+#if defined(_WIN32)
+    #include <windows.h>
+    using LibHandle = HMODULE;
+    static LibHandle open_lib(const char* p) { return LoadLibraryA(p); }
+    static void* get_sym(LibHandle h, const char* s) { return reinterpret_cast<void*>(GetProcAddress(h, s)); }
+    static void close_lib(LibHandle h) { FreeLibrary(h); }
+#else
+    #include <dlfcn.h>
+    using LibHandle = void*;
+    static LibHandle open_lib(const char* p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
+    static void* get_sym(LibHandle h, const char* s) { return dlsym(h, s); }
+    static void close_lib(LibHandle h) { dlclose(h); }
+#endif
+
+namespace {
+
+namespace fs = std::filesystem;
+
+struct RetroFnTable {
+    void (*set_environment)(retro_environment_t) = nullptr;
+    void (*set_video_refresh)(retro_video_refresh_t) = nullptr;
+    void (*set_audio_sample)(retro_audio_sample_t) = nullptr;
+    void (*set_audio_sample_batch)(retro_audio_sample_batch_t) = nullptr;
+    void (*set_input_poll)(retro_input_poll_t) = nullptr;
+    void (*set_input_state)(retro_input_state_t) = nullptr;
+    void (*init)(void) = nullptr;
+    void (*deinit)(void) = nullptr;
+    void (*get_system_info)(retro_system_info*) = nullptr;
+    void (*get_system_av_info)(retro_system_av_info*) = nullptr;
+    bool (*load_game)(const retro_game_info*) = nullptr;
+    void (*unload_game)(void) = nullptr;
+    void (*reset)(void) = nullptr;
+    void (*run)(void) = nullptr;
+    size_t (*serialize_size)(void) = nullptr;
+    bool (*serialize)(void*, size_t) = nullptr;
+    bool (*unserialize)(const void*, size_t) = nullptr;
+};
+
+struct BridgeState;
+static BridgeState* g_active_bridge = nullptr;
+
+struct BridgeState {
     Ps2CoreHostCallbacks callbacks{};
+    LibHandle handle = nullptr;
+    RetroFnTable retro{};
+
+    std::string libretro_path;
+    std::string system_dir;
+    std::string save_dir;
+    std::string bios_dir;
+    std::string savestate_dir;
+    std::string active_driver = "system";
+    std::unordered_map<std::string, std::string> core_options;
+
+    Ps2CoreSurface surface{};
+    Ps2Ds2State input[2]{};
+    bool initialized = false;
+    bool game_loaded = false;
+    bool paused = false;
+    bool options_dirty = false;
+    uint64_t frames_rendered = 0;
+    float last_frame_ms = 16.67f;
+    double target_fps = 59.94;
+    std::chrono::steady_clock::time_point last_tick{};
+
+    void log(Ps2CoreLogLevel lvl, const std::string& msg) const {
+        if (callbacks.log) {
+            callbacks.log(lvl, msg.c_str(), callbacks.user_data);
+        }
+    }
+};
+
+void retro_log_thunk(int level, const char* fmt, ...) {
+    if (!g_active_bridge || !fmt) return;
+    char buf[1024]{};
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(buf, sizeof(buf) - 1, fmt, args);
+    va_end(args);
+
+    Ps2CoreLogLevel lvl = PS2CORE_LOG_INFO;
+    if (level == RETRO_LOG_DEBUG) lvl = PS2CORE_LOG_DEBUG;
+    else if (level == RETRO_LOG_WARN) lvl = PS2CORE_LOG_WARN;
+    else if (level == RETRO_LOG_ERROR) lvl = PS2CORE_LOG_ERROR;
+    g_active_bridge->log(lvl, buf);
+}
+
+bool retro_env_cb(unsigned cmd, void* data) {
+    BridgeState* b = g_active_bridge;
+    if (!b) return false;
+    const unsigned base_cmd = cmd & ~RETRO_ENVIRONMENT_EXPERIMENTAL;
+
+    switch (base_cmd) {
+        case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+            if (!data) return false;
+            *static_cast<const char**>(data) = b->system_dir.c_str();
+            return true;
+
+        case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+            if (!data) return false;
+            *static_cast<const char**>(data) = b->save_dir.c_str();
+            return true;
+
+        case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+            if (!data) return false;
+            static_cast<retro_log_callback*>(data)->log = retro_log_thunk;
+            return true;
+
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            if (!data) return false;
+            auto* var = static_cast<retro_variable*>(data);
+            if (!var->key) return false;
+            auto it = b->core_options.find(var->key);
+            if (it == b->core_options.end()) return false;
+            var->value = it->second.c_str();
+            return true;
+        }
+
+        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+            if (!data) return false;
+            *static_cast<bool*>(data) = b->options_dirty;
+            b->options_dirty = false;
+            return true;
+
+        case RETRO_ENVIRONMENT_SET_VARIABLES:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+        case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+        case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+        case RETRO_ENVIRONMENT_SET_ROTATION:
+            return true;
+
+        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+            if (!data) return false;
+            *static_cast<unsigned*>(data) = 2;
+            return true;
+
+        case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+        case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+            if (!data) return false;
+            *static_cast<bool*>(data) = true;
+            return true;
+
+        case RETRO_ENVIRONMENT_GET_OVERSCAN:
+            if (!data) return false;
+            *static_cast<bool*>(data) = false;
+            return true;
+
+        case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+void retro_video_cb(const void*, unsigned, unsigned, size_t) {
+    // Phase 2b connects Vulkan hw-render context negotiation (`VKLibretro`) to ANativeWindow.
+}
+
+void retro_audio_sample_cb(int16_t, int16_t) {}
+size_t retro_audio_batch_cb(const int16_t*, size_t frames) { return frames; }
+void retro_input_poll_cb(void) {}
+
+int16_t retro_axis_from_float(float v) {
+    const float clamped = std::clamp(v, -1.0f, 1.0f);
+    return static_cast<int16_t>(clamped * 32767.0f);
+}
+
+int16_t retro_input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
+    BridgeState* b = g_active_bridge;
+    if (!b || port > 1) return 0;
+    const Ps2Ds2State& st = b->input[port];
+
+    if (device == RETRO_DEVICE_ANALOG) {
+        if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+            return (id == RETRO_DEVICE_ID_ANALOG_X) ? retro_axis_from_float(st.left_x)
+                 : (id == RETRO_DEVICE_ID_ANALOG_Y) ? retro_axis_from_float(st.left_y)
+                 : 0;
+        }
+        if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
+            return (id == RETRO_DEVICE_ID_ANALOG_X) ? retro_axis_from_float(st.right_x)
+                 : (id == RETRO_DEVICE_ID_ANALOG_Y) ? retro_axis_from_float(st.right_y)
+                 : 0;
+        }
+        if (index == RETRO_DEVICE_INDEX_ANALOG_BUTTON) {
+            if (id == RETRO_DEVICE_ID_JOYPAD_L2) return static_cast<int16_t>(st.l2_analog * 128);
+            if (id == RETRO_DEVICE_ID_JOYPAD_R2) return static_cast<int16_t>(st.r2_analog * 128);
+        }
+        return 0;
+    }
+
+    if (device == RETRO_DEVICE_JOYPAD) {
+        switch (id) {
+            case RETRO_DEVICE_ID_JOYPAD_SELECT: return (st.buttons & PS2_BTN_SELECT) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_START:  return (st.buttons & PS2_BTN_START) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_UP:     return (st.buttons & PS2_BTN_UP) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_DOWN:   return (st.buttons & PS2_BTN_DOWN) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_LEFT:   return (st.buttons & PS2_BTN_LEFT) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_RIGHT:  return (st.buttons & PS2_BTN_RIGHT) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_B:      return (st.buttons & PS2_BTN_CROSS) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_A:      return (st.buttons & PS2_BTN_CIRCLE) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_Y:      return (st.buttons & PS2_BTN_SQUARE) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_X:      return (st.buttons & PS2_BTN_TRIANGLE) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_L:      return (st.buttons & PS2_BTN_L1) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_R:      return (st.buttons & PS2_BTN_R1) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_L2:     return (st.buttons & PS2_BTN_L2) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_R2:     return (st.buttons & PS2_BTN_R2) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_L3:     return (st.buttons & PS2_BTN_L3) ? 1 : 0;
+            case RETRO_DEVICE_ID_JOYPAD_R3:     return (st.buttons & PS2_BTN_R3) ? 1 : 0;
+            default: return 0;
+        }
+    }
+    return 0;
+}
+
+template <typename Fn>
+bool bind_sym(LibHandle h, const char* name, Fn& out) {
+    out = reinterpret_cast<Fn>(get_sym(h, name));
+    return out != nullptr;
+}
+
+bool load_libretro_module(BridgeState& b, const std::string& path) {
+    if (b.handle) {
+        if (b.retro.deinit && b.initialized) b.retro.deinit();
+        close_lib(b.handle);
+        b.handle = nullptr;
+        b.retro = {};
+        b.initialized = false;
+    }
+
+    LibHandle h = open_lib(path.c_str());
+    if (!h) {
+        b.log(PS2CORE_LOG_ERROR, "Failed to open ARMSX2 libretro core: " + path);
+        return false;
+    }
+
+    RetroFnTable r{};
+    const bool ok =
+        bind_sym(h, "retro_set_environment", r.set_environment) &&
+        bind_sym(h, "retro_set_video_refresh", r.set_video_refresh) &&
+        bind_sym(h, "retro_set_audio_sample", r.set_audio_sample) &&
+        bind_sym(h, "retro_set_audio_sample_batch", r.set_audio_sample_batch) &&
+        bind_sym(h, "retro_set_input_poll", r.set_input_poll) &&
+        bind_sym(h, "retro_set_input_state", r.set_input_state) &&
+        bind_sym(h, "retro_init", r.init) &&
+        bind_sym(h, "retro_deinit", r.deinit) &&
+        bind_sym(h, "retro_get_system_info", r.get_system_info) &&
+        bind_sym(h, "retro_get_system_av_info", r.get_system_av_info) &&
+        bind_sym(h, "retro_load_game", r.load_game) &&
+        bind_sym(h, "retro_unload_game", r.unload_game) &&
+        bind_sym(h, "retro_reset", r.reset) &&
+        bind_sym(h, "retro_run", r.run) &&
+        bind_sym(h, "retro_serialize_size", r.serialize_size) &&
+        bind_sym(h, "retro_serialize", r.serialize) &&
+        bind_sym(h, "retro_unserialize", r.unserialize);
+
+    if (!ok) {
+        b.log(PS2CORE_LOG_ERROR, "Missing required retro_* exports in: " + path);
+        close_lib(h);
+        return false;
+    }
+
+    b.handle = h;
+    b.retro = r;
+    b.libretro_path = path;
+    return true;
+}
+
+std::string state_slot_path(const BridgeState& b, int32_t slot) {
+    fs::path dir = b.savestate_dir.empty() ? fs::path(b.save_dir) : fs::path(b.savestate_dir);
+    return (dir / ("slot_" + std::to_string(slot) + ".state")).string();
+}
+
+} // namespace
+
+struct Ps2CoreContext {
+    BridgeState state;
 };
 
 namespace {
 
-Ps2CoreStatus PS2CORE_CALL get_info(Ps2CoreInfo* out_info) {
+Ps2CoreStatus PS2CORE_CALL armsx2_get_info(Ps2CoreInfo* out_info) {
     if (!out_info) return PS2CORE_ERR_INVALID_ARG;
     out_info->abi_version = PS2CORE_ABI_VERSION;
     out_info->id = "armsx2";
-    out_info->name = "ARMSX2 Core (Scaffold)";
-    out_info->version = "0.1.0-phase2";
+    out_info->name = "ARMSX2 Modular Adapter";
+    out_info->version = "0.2.0-git6812270";
     out_info->target_arch = "arm64-v8a";
     out_info->license = "GPL-3.0";
     out_info->capability_flags =
@@ -33,29 +312,251 @@ Ps2CoreStatus PS2CORE_CALL get_info(Ps2CoreInfo* out_info) {
     return PS2CORE_OK;
 }
 
-Ps2CoreStatus PS2CORE_CALL create(const Ps2CoreHostCallbacks* cbs, Ps2CoreContext** out_ctx) {
+Ps2CoreStatus PS2CORE_CALL armsx2_create(const Ps2CoreHostCallbacks* cbs, Ps2CoreContext** out_ctx) {
     if (!out_ctx) return PS2CORE_ERR_INVALID_ARG;
     auto ctx = std::make_unique<Ps2CoreContext>();
-    if (cbs) ctx->callbacks = *cbs;
+    if (cbs) ctx->state.callbacks = *cbs;
+    ctx->state.core_options["armsx2_bios"] = "auto";
     *out_ctx = ctx.release();
     return PS2CORE_OK;
 }
 
-void PS2CORE_CALL destroy(Ps2CoreContext* ctx) { delete ctx; }
-Ps2CoreStatus PS2CORE_CALL unimpl_init(Ps2CoreContext*, const Ps2CoreConfig*) { return PS2CORE_ERR_UNSUPPORTED; }
-Ps2CoreStatus PS2CORE_CALL unimpl_surface(Ps2CoreContext*, const Ps2CoreSurface*) { return PS2CORE_ERR_UNSUPPORTED; }
-Ps2CoreStatus PS2CORE_CALL unimpl_load(Ps2CoreContext*, const char*) { return PS2CORE_ERR_UNSUPPORTED; }
-Ps2CoreStatus PS2CORE_CALL unimpl_ctx(Ps2CoreContext*) { return PS2CORE_ERR_UNSUPPORTED; }
-Ps2CoreStatus PS2CORE_CALL unimpl_i32(Ps2CoreContext*, int32_t) { return PS2CORE_ERR_UNSUPPORTED; }
-Ps2CoreStatus PS2CORE_CALL unimpl_input(Ps2CoreContext*, uint32_t, const Ps2Ds2State*) { return PS2CORE_ERR_UNSUPPORTED; }
-Ps2CoreStatus PS2CORE_CALL unimpl_opt(Ps2CoreContext*, const char*, const char*) { return PS2CORE_ERR_UNSUPPORTED; }
-Ps2CoreStatus PS2CORE_CALL unimpl_tel(Ps2CoreContext*, Ps2CoreTelemetry*) { return PS2CORE_ERR_UNSUPPORTED; }
+void PS2CORE_CALL armsx2_destroy(Ps2CoreContext* ctx) {
+    if (!ctx) return;
+    BridgeState& b = ctx->state;
+    g_active_bridge = &b;
+    if (b.game_loaded && b.retro.unload_game) {
+        b.retro.unload_game();
+        b.game_loaded = false;
+    }
+    if (b.initialized && b.retro.deinit) {
+        b.retro.deinit();
+        b.initialized = false;
+    }
+    if (b.handle) {
+        close_lib(b.handle);
+        b.handle = nullptr;
+    }
+    if (g_active_bridge == &b) g_active_bridge = nullptr;
+    delete ctx;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_init(Ps2CoreContext* ctx, const Ps2CoreConfig* cfg) {
+    if (!ctx || !cfg) return PS2CORE_ERR_INVALID_ARG;
+    BridgeState& b = ctx->state;
+
+    // ARMSX2 libretro expects <system_dir>/pcsx2/bios and <system_dir>/pcsx2/resources.
+    b.bios_dir = cfg->bios_dir ? cfg->bios_dir : "";
+    b.savestate_dir = cfg->savestate_dir ? cfg->savestate_dir : "";
+    if (!b.bios_dir.empty()) {
+        std::error_code ec;
+        fs::path bios_p(b.bios_dir);
+        if (bios_p.filename() == "bios" && bios_p.parent_path().filename() == "pcsx2") {
+            b.system_dir = bios_p.parent_path().parent_path().string();
+        } else {
+            b.system_dir = bios_p.parent_path().empty() ? "." : bios_p.parent_path().string();
+        }
+        fs::create_directories(fs::path(b.system_dir) / "pcsx2" / "bios", ec);
+        fs::create_directories(fs::path(b.system_dir) / "pcsx2" / "resources", ec);
+    }
+    b.save_dir = cfg->memcard_dir ? cfg->memcard_dir : b.system_dir;
+    if (!b.savestate_dir.empty()) {
+        std::error_code ec;
+        fs::create_directories(b.savestate_dir, ec);
+    }
+
+    if (cfg->custom_vulkan_driver_path && cfg->custom_vulkan_driver_path[0] != '\0') {
+        b.active_driver = cfg->custom_vulkan_driver_path;
+        b.core_options["slate_custom_vulkan_driver"] = b.active_driver;
+        b.log(PS2CORE_LOG_INFO, "Configured custom Vulkan driver: " + b.active_driver);
+    } else {
+        b.active_driver = "system";
+    }
+
+    const std::string scale_opt = std::to_string(static_cast<int>(std::max(1.0f, cfg->resolution_scale)));
+    b.core_options["armsx2_upscale_multiplier"] = scale_opt;
+    b.core_options["armsx2_widescreen"] = cfg->widescreen_patch ? "enabled" : "disabled";
+
+    // Locate `armsx2_libretro.so` from explicit option or next to this adapter module.
+    std::string target = b.core_options.count("libretro_core_path")
+        ? b.core_options["libretro_core_path"]
+        : "armsx2_libretro.so";
+
+    if (!load_libretro_module(b, target)) {
+        return PS2CORE_ERR_INTERNAL;
+    }
+
+    g_active_bridge = &b;
+    b.retro.set_environment(retro_env_cb);
+    b.retro.set_video_refresh(retro_video_cb);
+    b.retro.set_audio_sample(retro_audio_sample_cb);
+    b.retro.set_audio_sample_batch(retro_audio_batch_cb);
+    b.retro.set_input_poll(retro_input_poll_cb);
+    b.retro.set_input_state(retro_input_state_cb);
+    b.retro.init();
+    b.initialized = true;
+    b.last_tick = std::chrono::steady_clock::now();
+
+    retro_system_info sinfo{};
+    b.retro.get_system_info(&sinfo);
+    b.log(PS2CORE_LOG_INFO, std::string("Initialized libretro core: ") +
+        (sinfo.library_name ? sinfo.library_name : "ARMSX2"));
+    return PS2CORE_OK;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_set_surface(Ps2CoreContext* ctx, const Ps2CoreSurface* surface) {
+    if (!ctx || !surface) return PS2CORE_ERR_INVALID_ARG;
+    ctx->state.surface = *surface;
+    return PS2CORE_OK;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_load_game(Ps2CoreContext* ctx, const char* rom_path) {
+    if (!ctx || !rom_path || rom_path[0] == '\0') return PS2CORE_ERR_INVALID_ARG;
+    BridgeState& b = ctx->state;
+    if (!b.initialized || !b.retro.load_game) return PS2CORE_ERR_NOT_INITIALIZED;
+
+    g_active_bridge = &b;
+    retro_game_info ginfo{};
+    ginfo.path = rom_path;
+    if (!b.retro.load_game(&ginfo)) {
+        b.log(PS2CORE_LOG_ERROR, std::string("ARMSX2 core failed to load ROM: ") + rom_path);
+        return PS2CORE_ERR_ROM_OPEN;
+    }
+
+    retro_system_av_info av{};
+    if (b.retro.get_system_av_info) {
+        b.retro.get_system_av_info(&av);
+        if (av.timing.fps > 1.0) b.target_fps = av.timing.fps;
+    }
+
+    b.game_loaded = true;
+    b.paused = false;
+    b.frames_rendered = 0;
+    return PS2CORE_OK;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_unload_game(Ps2CoreContext* ctx) {
+    if (!ctx) return PS2CORE_ERR_INVALID_ARG;
+    BridgeState& b = ctx->state;
+    if (b.game_loaded && b.retro.unload_game) {
+        g_active_bridge = &b;
+        b.retro.unload_game();
+        b.game_loaded = false;
+    }
+    return PS2CORE_OK;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_set_paused(Ps2CoreContext* ctx, int32_t paused) {
+    if (!ctx) return PS2CORE_ERR_INVALID_ARG;
+    ctx->state.paused = (paused != 0);
+    return PS2CORE_OK;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_reset(Ps2CoreContext* ctx) {
+    if (!ctx) return PS2CORE_ERR_INVALID_ARG;
+    BridgeState& b = ctx->state;
+    if (!b.game_loaded || !b.retro.reset) return PS2CORE_ERR_NOT_INITIALIZED;
+    g_active_bridge = &b;
+    b.retro.reset();
+    b.frames_rendered = 0;
+    return PS2CORE_OK;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_run_frame(Ps2CoreContext* ctx) {
+    if (!ctx) return PS2CORE_ERR_INVALID_ARG;
+    BridgeState& b = ctx->state;
+    if (!b.initialized) return PS2CORE_ERR_NOT_INITIALIZED;
+    if (!b.game_loaded || b.paused) return PS2CORE_OK;
+
+    g_active_bridge = &b;
+    b.retro.run();
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::chrono::duration<float, std::milli>(now - b.last_tick).count();
+    b.last_tick = now;
+    if (dt > 0.01f && dt < 1000.0f) b.last_frame_ms = dt;
+    ++b.frames_rendered;
+    return PS2CORE_OK;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_set_input(Ps2CoreContext* ctx, uint32_t port, const Ps2Ds2State* st) {
+    if (!ctx || !st || port > 1) return PS2CORE_ERR_INVALID_ARG;
+    ctx->state.input[port] = *st;
+    return PS2CORE_OK;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_set_option(Ps2CoreContext* ctx, const char* key, const char* value) {
+    if (!ctx || !key || !value) return PS2CORE_ERR_INVALID_ARG;
+    ctx->state.core_options[key] = value;
+    ctx->state.options_dirty = true;
+    return PS2CORE_OK;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_save_state(Ps2CoreContext* ctx, int32_t slot) {
+    if (!ctx || slot < 0 || slot > 9) return PS2CORE_ERR_INVALID_ARG;
+    BridgeState& b = ctx->state;
+    if (!b.game_loaded || !b.retro.serialize_size || !b.retro.serialize) {
+        return PS2CORE_ERR_NOT_INITIALIZED;
+    }
+    g_active_bridge = &b;
+    const size_t sz = b.retro.serialize_size();
+    if (sz == 0) return PS2CORE_ERR_INTERNAL;
+    std::vector<uint8_t> buf(sz);
+    if (!b.retro.serialize(buf.data(), buf.size())) return PS2CORE_ERR_INTERNAL;
+
+    const std::string path = state_slot_path(b, slot);
+    std::ofstream out(path, std::ios::binary);
+    if (!out) return PS2CORE_ERR_INTERNAL;
+    out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    return out.good() ? PS2CORE_OK : PS2CORE_ERR_INTERNAL;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_load_state(Ps2CoreContext* ctx, int32_t slot) {
+    if (!ctx || slot < 0 || slot > 9) return PS2CORE_ERR_INVALID_ARG;
+    BridgeState& b = ctx->state;
+    if (!b.game_loaded || !b.retro.unserialize) {
+        return PS2CORE_ERR_NOT_INITIALIZED;
+    }
+    const std::string path = state_slot_path(b, slot);
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return PS2CORE_ERR_INTERNAL;
+    const auto sz = static_cast<size_t>(in.tellg());
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> buf(sz);
+    if (!in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(sz))) {
+        return PS2CORE_ERR_INTERNAL;
+    }
+    g_active_bridge = &b;
+    return b.retro.unserialize(buf.data(), buf.size()) ? PS2CORE_OK : PS2CORE_ERR_INTERNAL;
+}
+
+Ps2CoreStatus PS2CORE_CALL armsx2_get_telemetry(Ps2CoreContext* ctx, Ps2CoreTelemetry* out_tel) {
+    if (!ctx || !out_tel) return PS2CORE_ERR_INVALID_ARG;
+    const BridgeState& b = ctx->state;
+    out_tel->frames_rendered = b.frames_rendered;
+    out_tel->frame_time_ms = b.last_frame_ms;
+    out_tel->fps = (b.paused || b.last_frame_ms <= 0.0f) ? 0.0f : static_cast<float>(b.target_fps);
+    out_tel->speed_percent = b.paused ? 0.0f : 100.0f;
+    out_tel->active_driver = b.active_driver.c_str();
+    return PS2CORE_OK;
+}
 
 const Ps2CoreVTable kVTable = {
-    PS2CORE_ABI_VERSION, get_info, create, destroy,
-    unimpl_init, unimpl_surface, unimpl_load, unimpl_ctx,
-    unimpl_i32, unimpl_ctx, unimpl_ctx, unimpl_input,
-    unimpl_opt, unimpl_i32, unimpl_i32, unimpl_tel
+    PS2CORE_ABI_VERSION,
+    armsx2_get_info,
+    armsx2_create,
+    armsx2_destroy,
+    armsx2_init,
+    armsx2_set_surface,
+    armsx2_load_game,
+    armsx2_unload_game,
+    armsx2_set_paused,
+    armsx2_reset,
+    armsx2_run_frame,
+    armsx2_set_input,
+    armsx2_set_option,
+    armsx2_save_state,
+    armsx2_load_state,
+    armsx2_get_telemetry
 };
 
 } // namespace

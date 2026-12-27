@@ -10,7 +10,7 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 
 class BiosManager(private val context: Context) {
-    val biosDir: File = File(context.filesDir, "bios").apply { mkdirs() }
+    val biosDir: File = File(context.filesDir, "system/pcsx2/bios").apply { mkdirs() }
 
     /**
      * Copies a user-selected PS2 BIOS file via SAF directly into SlatePS2's

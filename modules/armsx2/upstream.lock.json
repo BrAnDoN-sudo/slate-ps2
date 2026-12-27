@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "core": {
+    "id": "armsx2",
+    "name": "ARMSX2",
+    "repo": "https://github.com/ARMSX2/ARMSX2",
+    "branch": "master",
+    "commit": "68122704675408cfb032120f91aada0998003a91",
+    "license": "GPL-3.0",
+    "target_arch": "arm64-v8a",
+    "artifact_name": "armsx2_libretro.so",
+    "required_hw_api": "Vulkan >= 1.1",
+    "required_dirs": [
+      "pcsx2/bios",
+      "pcsx2/resources"
+    ]
+  },
+  "recommended_drivers": [
+    {
+      "id": "malisx2",
+      "name": "MaliSX2",
+      "version": "v0.8.1",
+      "repo": "https://github.com/bmdhacks/malisx2",
+      "asset_name": "malisx2-0.8.1-62af14b8d4.zip",
+      "download_url": "https://github.com/bmdhacks/malisx2/releases/download/v0.8.1/malisx2-0.8.1-62af14b8d4.zip",
+      "sha256_url": "https://github.com/bmdhacks/malisx2/releases/download/v0.8.1/malisx2-0.8.1-62af14b8d4.zip.sha256",
+      "target_gpus": "Arm Mali v7/v9/v11 (incl. Pixel 8a Mali-G715 / Tensor G3)",
+      "size_bytes": 4448179
+    }
+  ]
+}
