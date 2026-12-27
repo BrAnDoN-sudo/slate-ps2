@@ -100,6 +100,32 @@ class CoreManager(private val context: Context) {
         )
     }
 
+    fun importCoreModule(uri: Uri): Result<String> = runCatching {
+        val name = queryDisplayName(uri) ?: "armsx2_libretro.so"
+        require(name.endsWith(".so", ignoreCase = true)) {
+            "Select an Android ARM64 modular core (.so) file such as armsx2_libretro.so."
+        }
+        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dest = File(coresDir, safeName)
+        val tmp = File(coresDir, "$safeName.tmp")
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(tmp).use { output ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                    output.write(buf, 0, n)
+                }
+            }
+        } ?: error("Unable to read selected core module.")
+        if (dest.exists()) dest.delete()
+        check(tmp.renameTo(dest)) { "Failed to move core module into app storage." }
+        val sha = md.digest().joinToString("") { "%02x".format(it) }
+        "Imported $safeName (SHA-256: ${sha.take(12)}…)"
+    }
+
     private fun queryDisplayName(uri: Uri): String? {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor ->

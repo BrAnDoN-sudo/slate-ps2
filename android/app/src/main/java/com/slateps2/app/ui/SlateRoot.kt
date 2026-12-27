@@ -55,7 +55,7 @@ fun SlateRoot(
     var layout by remember { mutableStateOf(layoutStore.loadProfile(settings.activeLayoutProfile)) }
     var activeRom by remember { mutableStateOf<RomItem?>(null) }
     var drivers by remember { mutableStateOf(coreManager.listDriverPacks(settings.activeDriverName)) }
-    val cores = remember(settings.preferredCoreId) { coreManager.listCoreModules() }
+    var cores by remember { mutableStateOf(coreManager.listCoreModules()) }
 
     val pickRomLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -72,6 +72,18 @@ fun SlateRoot(
             val result = biosManager.importBiosFromUri(uri)
             biosInfo = result
             Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+        }
+    }
+    val pickCoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            coreManager.importCoreModule(uri)
+                .onSuccess { msg ->
+                    cores = coreManager.listCoreModules()
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(context, err.message ?: "Core import failed", Toast.LENGTH_LONG).show()
+                }
         }
     }
     val pickDriverLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -94,6 +106,7 @@ fun SlateRoot(
             rom = currentGame,
             settings = settings,
             layout = layout,
+            coreBridge = coreBridge,
             physicalGamepadDetected = physicalGamepadDetected,
             onInputChange = { state ->
                 coreBridge.pushInput(state.buttons, state.leftX, state.leftY, state.rightX, state.rightY)
@@ -156,6 +169,7 @@ fun SlateRoot(
                         biosManager.removeInstalledBios()
                         biosInfo = biosManager.getInstalledBios()
                     },
+                    onImportCoreSo = { pickCoreLauncher.launch(arrayOf("*/*")) },
                     onImportDriverZip = { pickDriverLauncher.launch(arrayOf("application/zip", "*/*")) },
                     onSelectDriver = { drv ->
                         settings = settings.copy(activeDriverName = drv.name)

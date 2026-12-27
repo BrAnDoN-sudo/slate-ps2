@@ -49,6 +49,37 @@ class CoreBridge {
         return ok
     }
 
+    fun initAndLoadGame(
+        biosDir: String,
+        memcardDir: String,
+        savestateDir: String,
+        cacheDir: String,
+        driverPath: String,
+        scale: Float,
+        romPath: String
+    ): Int {
+        if (!NativeCoreBridge.isNativeLoaded) return -2
+        val initRes = NativeCoreBridge.nativeInitCore(
+            biosDir, memcardDir, savestateDir, cacheDir, driverPath, scale
+        )
+        if (initRes != 0) return initRes
+        return NativeCoreBridge.nativeLoadGame(romPath)
+    }
+
+    fun setSurface(surface: Surface?, width: Int, height: Int): Int =
+        if (NativeCoreBridge.isNativeLoaded) {
+            NativeCoreBridge.nativeSetSurface(surface, width, height)
+        } else {
+            -2
+        }
+
+    fun getTelemetry(): String =
+        if (NativeCoreBridge.isNativeLoaded) {
+            NativeCoreBridge.nativeGetTelemetry()
+        } else {
+            "0|0|0|ui-only"
+        }
+
     fun pushInput(buttons: Int, lx: Float, ly: Float, rx: Float, ry: Float) {
         if (NativeCoreBridge.isNativeLoaded) {
             NativeCoreBridge.nativeSetInput(buttons, lx, ly, rx, ry)

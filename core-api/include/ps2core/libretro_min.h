@@ -62,8 +62,43 @@ extern "C" {
 #define RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER 56
 #define RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION 57
 
+#define RETRO_ENVIRONMENT_SET_HW_RENDER 14
 #define RETRO_ENVIRONMENT_EXPERIMENTAL 0x10000
-#define RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE (43)
+#define RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE 43
+
+#define RETRO_HW_CONTEXT_NONE            0
+#define RETRO_HW_CONTEXT_OPENGL          1
+#define RETRO_HW_CONTEXT_OPENGLES2       2
+#define RETRO_HW_CONTEXT_OPENGL_CORE     3
+#define RETRO_HW_CONTEXT_OPENGLES3       4
+#define RETRO_HW_CONTEXT_VULKAN          6
+
+#define RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN 1
+#define RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION 2
+
+typedef void (*retro_hw_context_reset_t)(void);
+typedef uintptr_t (*retro_hw_get_current_framebuffer_t)(void);
+typedef void* (*retro_hw_get_proc_address_t)(const char* sym);
+
+struct retro_hw_render_callback {
+    unsigned context_type;
+    retro_hw_context_reset_t context_reset;
+    retro_hw_get_current_framebuffer_t get_current_framebuffer;
+    retro_hw_get_proc_address_t get_proc_address;
+    bool depth;
+    bool stencil;
+    bool bottom_left_origin;
+    unsigned version_major;
+    unsigned version_minor;
+    bool cache_context;
+    retro_hw_context_reset_t context_destroy;
+    bool debug_context;
+};
+
+struct retro_hw_render_context_negotiation_interface {
+    unsigned interface_type;
+    unsigned interface_version;
+};
 
 #define RETRO_LOG_DEBUG 0
 #define RETRO_LOG_INFO  1
