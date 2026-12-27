@@ -79,12 +79,16 @@ jobs:
 
       - name: Package modular core pack + SHA-256
         run: |
+          SO=$(find modules/armsx2/upstream/build -name 'armsx2_libretro.so' | head -n 1)
+          test -n "$SO" || { echo "armsx2_libretro.so not found in build/"; exit 1; }
           mkdir -p dist/pcsx2
-          cp modules/armsx2/upstream/build/pcsx2-libretro/armsx2_libretro.so dist/
-          llvm-strip-17 --strip-unneeded dist/armsx2_libretro.so || strip --strip-unneeded dist/armsx2_libretro.so
-          cp -r modules/armsx2/upstream/bin/resources dist/pcsx2/resources
+          cp -v "$SO" dist/armsx2_libretro.so
+          strip --strip-unneeded dist/armsx2_libretro.so || llvm-strip-17 --strip-unneeded dist/armsx2_libretro.so
+          if [ -d modules/armsx2/upstream/bin/resources ]; then
+            cp -r modules/armsx2/upstream/bin/resources dist/pcsx2/resources
+          fi
           (cd dist && sha256sum armsx2_libretro.so > armsx2_libretro.so.sha256)
-          tar -C dist -czf slate-armsx2-arm64-module.tar.gz armsx2_libretro.so armsx2_libretro.so.sha256 pcsx2/resources
+          tar -C dist -czf slate-armsx2-arm64-module.tar.gz armsx2_libretro.so armsx2_libretro.so.sha256 pcsx2
 
       - name: Upload modular ARMSX2 artifact
         uses: actions/upload-artifact@v4
