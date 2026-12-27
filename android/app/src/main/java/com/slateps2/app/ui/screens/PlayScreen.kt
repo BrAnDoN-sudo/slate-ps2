@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.slateps2.app.core.CoreBridge
+import com.slateps2.app.core.CoreManager
+import com.slateps2.app.data.RomLibrary
 import com.slateps2.app.model.AppSettings
 import com.slateps2.app.model.Ds2InputState
 import com.slateps2.app.model.Ds2LayoutProfile
@@ -58,7 +61,7 @@ fun PlayScreen(
     settings: AppSettings,
     layout: Ds2LayoutProfile,
     coreBridge: CoreBridge,
-    coreManager: com.slateps2.app.core.CoreManager,
+    coreManager: CoreManager,
     physicalGamepadDetected: Boolean,
     onInputChange: (Ds2InputState) -> Unit,
     onLayoutChange: (Ds2LayoutProfile) -> Unit,
@@ -69,48 +72,61 @@ fun PlayScreen(
     var editMode by remember { mutableStateOf(false) }
     var lastInput by remember { mutableStateOf(Ds2InputState()) }
     var paused by remember { mutableStateOf(false) }
-    var telemetryText by remember { mutableStateOf("Initializing core…") }
+    var telemetryText by remember { mutableStateOf("Waiting for display surface…") }
     var nativeReady by remember { mutableStateOf(false) }
+    var surfaceReady by remember { mutableStateOf(false) }
+    var surfaceWidth by remember { mutableIntStateOf(0) }
+    var surfaceHeight by remember { mutableIntStateOf(0) }
+    var pendingSurface by remember { mutableStateOf<android.view.Surface?>(null) }
 
+    val resolvedCore = remember(rom.id, settings.preferredCoreId) {
+        coreManager.resolveCoreSelection(settings.preferredCoreId, rom.coreOverride)
+    }
     val showTouchOverlay = editMode || !(settings.autoHideTouchControls && physicalGamepadDetected)
 
-    // Boot selected modular core (bundled ARMSX2 by default; Diagnostic Core or imported .so if selected)
-    DisposableEffect(rom.id, settings.preferredCoreId) {
-        val resolved = coreManager.resolveCoreSelection(settings.preferredCoreId, rom.coreOverride)
-        val loaded = if (coreBridge.isUsingNativeBridge()) {
-            val ok = coreBridge.loadCore(
-                adapterSoPath = resolved.adapterSoPath,
-                libretroSoPath = resolved.engineSoPath,
-                displayName = resolved.displayName
-            )
-            if (ok) {
-                val biosDir = File(context.filesDir, "system/pcsx2/bios").apply { mkdirs() }.absolutePath
-                val mcDir = File(context.filesDir, "memcards").apply { mkdirs() }.absolutePath
-                val ssDir = File(context.filesDir, "savestates").apply { mkdirs() }.absolutePath
-                val cacheDir = context.cacheDir.absolutePath
-                coreBridge.initAndLoadGame(
-                    biosDir = biosDir,
-                    memcardDir = mcDir,
-                    savestateDir = ssDir,
-                    cacheDir = cacheDir,
-                    driverPath = if (settings.activeDriverName == "System Vulkan") "" else settings.activeDriverName,
-                    scale = settings.resolutionScale,
-                    romPath = rom.uriString
-                ) == 0
+    // Boot core only after ANativeWindow surface exists so ARMSX2 creates its Vulkan swapchain cleanly.
+    DisposableEffect(rom.id, settings.preferredCoreId, surfaceReady) {
+        if (!surfaceReady) {
+            onDispose {}
+        } else {
+            val loaded = if (coreBridge.isUsingNativeBridge()) {
+                val ok = coreBridge.loadCore(
+                    adapterSoPath = resolvedCore.adapterSoPath,
+                    libretroSoPath = resolvedCore.engineSoPath,
+                    displayName = resolvedCore.displayName
+                )
+                if (ok) {
+                    coreBridge.setSurface(pendingSurface, surfaceWidth, surfaceHeight)
+                    val biosDir = File(context.filesDir, "system/pcsx2/bios").apply { mkdirs() }.absolutePath
+                    val mcDir = File(context.filesDir, "memcards").apply { mkdirs() }.absolutePath
+                    val ssDir = File(context.filesDir, "savestates").apply { mkdirs() }.absolutePath
+                    val cacheDir = context.cacheDir.absolutePath
+                    val romPath = RomLibrary.resolveReadablePath(rom.uriString)
+                    coreBridge.initAndLoadGame(
+                        biosDir = biosDir,
+                        memcardDir = mcDir,
+                        savestateDir = ssDir,
+                        cacheDir = cacheDir,
+                        driverPath = if (settings.activeDriverName == "System Vulkan") "" else settings.activeDriverName,
+                        scale = settings.resolutionScale,
+                        romPath = romPath
+                    ) == 0
+                } else {
+                    false
+                }
             } else {
                 false
             }
-        } else {
-            false
-        }
-        nativeReady = loaded
-        telemetryText = if (loaded) {
-            "Loaded ${resolved.displayName}"
-        } else {
-            "Unable to start ${resolved.displayName} (check BIOS/resources or Vulkan presenter)"
-        }
-        onDispose {
-            coreBridge.close()
+            nativeReady = loaded
+            telemetryText = if (loaded) {
+                "${resolvedCore.displayName} active"
+            } else {
+                "Failed to start ${resolvedCore.displayName} (verify BIOS, resources & ROM access)"
+            }
+            onDispose {
+                coreBridge.close()
+                nativeReady = false
+            }
         }
     }
 
@@ -122,7 +138,7 @@ fun PlayScreen(
             }
             val parts = coreBridge.getTelemetry().split("|")
             if (parts.size >= 4) {
-                telemetryText = "frames=${parts[2]} · driver=${parts[3]}"
+                telemetryText = "f=${parts[2]} · ${parts[3]}"
             }
             delay(16L)
         }
@@ -133,21 +149,33 @@ fun PlayScreen(
             .fillMaxSize()
             .background(SlateBg)
     ) {
-        // Real SurfaceView backing ANativeWindow handoff into ps2core_api::set_surface
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 SurfaceView(ctx).apply {
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
-                            coreBridge.setSurface(holder.surface, width, height)
+                            pendingSurface = holder.surface
+                            surfaceWidth = width
+                            surfaceHeight = height
+                            surfaceReady = true
+                            if (nativeReady) {
+                                coreBridge.setSurface(holder.surface, width, height)
+                            }
                         }
 
                         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                            coreBridge.setSurface(holder.surface, width, height)
+                            pendingSurface = holder.surface
+                            surfaceWidth = width
+                            surfaceHeight = height
+                            if (nativeReady) {
+                                coreBridge.setSurface(holder.surface, width, height)
+                            }
                         }
 
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            surfaceReady = false
+                            pendingSurface = null
                             coreBridge.setSurface(null, 0, 0)
                         }
                     })
@@ -155,44 +183,56 @@ fun PlayScreen(
             }
         )
 
-        // Centered diagnostic overlay (transparent behind live SurfaceView once ARMSX2 renders frames)
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SlateSurface.copy(alpha = 0.78f))
-                    .border(1.dp, SlateBorder, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 24.dp, vertical = 18.dp)
+        // Show full center diagnostic card only for Stub / failed boot; keep screen unobstructed for ARMSX2.
+        if (resolvedCore.id == "stub" || !nativeReady) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
             ) {
-                Text(rom.title, color = SlateText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "${coreBridge.activeCoreName} · ${settings.renderer.label}",
-                    color = if (nativeReady) SlateOk else SlateMuted,
-                    fontSize = 12.sp
-                )
-                Text(
-                    telemetryText,
-                    color = SlateMuted,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    "DS2 mask=0x${lastInput.buttons.toString(16).uppercase().padStart(4, '0')}  " +
-                        "L(${String.format("%.2f", lastInput.leftX)}, ${String.format("%.2f", lastInput.leftY)})  " +
-                        "R(${String.format("%.2f", lastInput.rightX)}, ${String.format("%.2f", lastInput.rightY)})",
-                    color = SlateAccent,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                if (physicalGamepadDetected) {
-                    Text("Physical gamepad detected", color = SlateMuted, fontSize = 11.sp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SlateSurface.copy(alpha = 0.78f))
+                        .border(1.dp, SlateBorder, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 24.dp, vertical = 18.dp)
+                ) {
+                    Text(rom.title, color = SlateText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${resolvedCore.displayName} · ${settings.renderer.label}",
+                        color = if (nativeReady) SlateOk else SlateMuted,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        telemetryText,
+                        color = SlateMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        "DS2 mask=0x${lastInput.buttons.toString(16).uppercase().padStart(4, '0')}  " +
+                            "L(${String.format("%.2f", lastInput.leftX)}, ${String.format("%.2f", lastInput.leftY)})  " +
+                            "R(${String.format("%.2f", lastInput.rightX)}, ${String.format("%.2f", lastInput.rightY)})",
+                        color = SlateAccent,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
             }
+        } else {
+            Text(
+                telemetryText,
+                color = SlateText.copy(alpha = 0.75f),
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 12.dp, top = 12.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
         }
 
         if (showTouchOverlay) {

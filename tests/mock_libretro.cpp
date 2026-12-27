@@ -86,6 +86,11 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game) {
             RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN,
             RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION
         };
+        if (!g_env(RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT, &neg) ||
+            neg.interface_version < 1) {
+            return false;
+        }
+        neg.interface_version = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION;
         if (!g_env(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, &neg)) {
             return false;
         }

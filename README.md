@@ -42,7 +42,8 @@ Android and Windows ship as **separate platform builds** (`.apk` for Android ARM
 - [x] Windows C++20 host shell + CMake build
 - [x] **Phase 2 (Bridge & CI):** Pinned ARMSX2 commit (`6812270`), real `libretro → ps2core_api` v1 bridge (`libcore_armsx2.so`) verified against mock libretro core, `pcsx2/bios` + `pcsx2/resources` layout alignment, 16 KB ELF page-size alignment, MaliSX2 `v0.8.1` driver pack manifest parser, and Linux ARM64 CI workflow (`ci-armsx2-module.yml`)
 - [x] **Phase 2c (Bundled ARMSX2 & Core Switcher):** Settings **Emulation Core** selector (persisted via `SharedPreferences`) supporting bundled ARMSX2 (default), Diagnostic Core, or user-imported `.so` cores; auto-extraction of `assets/pcsx2/resources/`; `minSdk = 28`; and `ci-armsx2-android-full.yml` cross-compiling Android Bionic `libarmsx2_libretro.so` directly into the Full APK
-- [ ] **Phase 2d:** Implement full Vulkan `VkInstance`/`VkDevice`/swapchain presenter (`VKLibretro` → `ANativeWindow`) inside `armsx2_adapter.cpp` so commercial PS2 frames render onscreen on Pixel 8a
+- [x] **Phase 2d (Vulkan Presenter & AAudio):** Implemented `VulkanPresenter` (`vk_presenter.cpp`: dynamic `libvulkan.so` loader, shared `VkDevice` negotiation, `retro_hw_render_interface_vulkan` v5 callbacks, `VkSwapchainKHR` blit), low-latency Android `AAudio` sink (`audio_sink_android.cpp`), `SurfaceView`-first boot ordering, SAF-to-POSIX ROM path helper, and exact `libretro_vulkan.h` ABI constants
+- [ ] **Phase 2e:** Verify live PS2 BIOS/ROM frame rendering & audio on Pixel 8a (and add `retro_vfs_interface` fallback for restricted SAF URIs if needed)
 - [ ] **Phase 3:** Pin PCSX2 submodule, compile `core_pcsx2.dll` (`x86-64`), ship Windows portable release
 - [ ] **Phase 4:** On-device Pixel 8a tuning (MaliSX2 vs system Vulkan driver, thermals, touch latency) + DualShock 2-inspired launcher icon refresh
 
