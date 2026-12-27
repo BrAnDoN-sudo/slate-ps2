@@ -58,6 +58,7 @@ fun PlayScreen(
     settings: AppSettings,
     layout: Ds2LayoutProfile,
     coreBridge: CoreBridge,
+    coreManager: com.slateps2.app.core.CoreManager,
     physicalGamepadDetected: Boolean,
     onInputChange: (Ds2InputState) -> Unit,
     onLayoutChange: (Ds2LayoutProfile) -> Unit,
@@ -73,17 +74,14 @@ fun PlayScreen(
 
     val showTouchOverlay = editMode || !(settings.autoHideTouchControls && physicalGamepadDetected)
 
-    // Boot modular core via JNI dlopen (`libcore_stub.so` by default; `libcore_armsx2.so` when imported)
-    DisposableEffect(rom.id) {
-        val nativeLibDir = context.applicationInfo.nativeLibraryDir
-        val importedLibretro = File(context.filesDir, "cores/armsx2_libretro.so")
+    // Boot selected modular core (bundled ARMSX2 by default; Diagnostic Core or imported .so if selected)
+    DisposableEffect(rom.id, settings.preferredCoreId) {
+        val resolved = coreManager.resolveCoreSelection(settings.preferredCoreId, rom.coreOverride)
         val loaded = if (coreBridge.isUsingNativeBridge()) {
-            val useArmsx2 = importedLibretro.exists()
-            val adapterPath = if (useArmsx2) "$nativeLibDir/libcore_armsx2.so" else "$nativeLibDir/libcore_stub.so"
             val ok = coreBridge.loadCore(
-                adapterSoPath = adapterPath,
-                libretroSoPath = if (useArmsx2) importedLibretro.absolutePath else null,
-                displayName = if (useArmsx2) "ARMSX2 (libretro)" else "Slate Diagnostic Core"
+                adapterSoPath = resolved.adapterSoPath,
+                libretroSoPath = resolved.engineSoPath,
+                displayName = resolved.displayName
             )
             if (ok) {
                 val biosDir = File(context.filesDir, "system/pcsx2/bios").apply { mkdirs() }.absolutePath
@@ -106,7 +104,11 @@ fun PlayScreen(
             false
         }
         nativeReady = loaded
-        telemetryText = if (loaded) "Native bridge active" else "UI preview (no native core loaded)"
+        telemetryText = if (loaded) {
+            "Loaded ${resolved.displayName}"
+        } else {
+            "Unable to start ${resolved.displayName} (check BIOS/resources or Vulkan presenter)"
+        }
         onDispose {
             coreBridge.close()
         }

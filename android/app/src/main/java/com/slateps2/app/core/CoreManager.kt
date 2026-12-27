@@ -7,39 +7,92 @@ import com.slateps2.app.model.CoreModuleInfo
 import com.slateps2.app.model.DriverPackInfo
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
+
+data class ResolvedCore(
+    val id: String,
+    val displayName: String,
+    val adapterSoPath: String,
+    val engineSoPath: String?,
+    val isBundled: Boolean
+)
 
 class CoreManager(private val context: Context) {
     val coresDir: File = File(context.filesDir, "cores").apply { mkdirs() }
     val driversDir: File = File(context.filesDir, "drivers").apply { mkdirs() }
     val systemDir: File = File(context.filesDir, "system").apply { mkdirs() }
     val resourcesDir: File = File(systemDir, "pcsx2/resources").apply { mkdirs() }
+    val nativeLibDir: String = context.applicationInfo.nativeLibraryDir
 
     companion object {
         const val PINNED_ARMSX2_COMMIT = "68122704675408cfb032120f91aada0998003a91"
         const val RECOMMENDED_MALISX2_VERSION = "v0.8.1"
         const val RECOMMENDED_MALISX2_ASSET = "malisx2-0.8.1-62af14b8d4.zip"
+        const val BUNDLED_ARMSX2_NAME = "libarmsx2_libretro.so"
+    }
+
+    /**
+     * Copies bundled `assets/pcsx2/resources/` (when built with the Full APK CI
+     * workflow) into `filesDir/system/pcsx2/resources/` on first launch.
+     */
+    fun ensureBundledResources() {
+        val assetRoot = "pcsx2/resources"
+        val hasAsset = runCatching { context.assets.list(assetRoot)?.isNotEmpty() == true }.getOrDefault(false)
+        if (!hasAsset) return
+        val marker = File(resourcesDir, ".slate_extracted_$PINNED_ARMSX2_COMMIT")
+        if (marker.exists()) return
+        runCatching {
+            copyAssetTree(assetRoot, resourcesDir)
+            marker.writeText(PINNED_ARMSX2_COMMIT)
+        }
+    }
+
+    private fun copyAssetTree(assetPath: String, destDir: File) {
+        val entries = context.assets.list(assetPath) ?: return
+        if (entries.isEmpty()) {
+            destDir.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                FileOutputStream(destDir).use { output -> input.copyTo(output) }
+            }
+            return
+        }
+        destDir.mkdirs()
+        for (entry in entries) {
+            copyAssetTree("$assetPath/$entry", File(destDir, entry))
+        }
+    }
+
+    fun getBundledArmsx2File(): File? {
+        val f = File(nativeLibDir, BUNDLED_ARMSX2_NAME)
+        return if (f.exists()) f else null
     }
 
     fun listCoreModules(): List<CoreModuleInfo> {
-        val libretroSo = File(coresDir, "armsx2_libretro.so")
+        val bundledArmsx2 = getBundledArmsx2File()
+        val importedArmsx2 = File(coresDir, "armsx2_libretro.so")
         val hasResources = resourcesDir.listFiles()?.isNotEmpty() == true
-        val installed = libretroSo.exists()
-        val note = when {
-            installed && hasResources ->
-                "Ready (${libretroSo.length() / (1024 * 1024)} MB · commit ${PINNED_ARMSX2_COMMIT.take(7)})"
-            installed ->
-                "Core found, but pcsx2/resources/ is empty — import matching resource pack"
+        val armsx2File = bundledArmsx2 ?: importedArmsx2.takeIf { it.exists() }
+        val armsx2Note = when {
+            bundledArmsx2 != null && hasResources ->
+                "Bundled in APK (${bundledArmsx2.length() / (1024 * 1024)} MB · commit ${PINNED_ARMSX2_COMMIT.take(7)})"
+            bundledArmsx2 != null ->
+                "Bundled in APK (${bundledArmsx2.length() / (1024 * 1024)} MB · resources pending extraction)"
+            importedArmsx2.exists() && hasResources ->
+                "Imported (${importedArmsx2.length() / (1024 * 1024)} MB · custom)"
+            importedArmsx2.exists() ->
+                "Imported, but pcsx2/resources/ is empty"
             else ->
-                "Modular pack (${PINNED_ARMSX2_COMMIT.take(7)}) — kept out of base APK. Build via ci-armsx2-module.yml"
+                "Not bundled in base APK — install Full APK build or import Android ARM64 .so"
         }
-        return listOf(
+
+        val modules = mutableListOf(
             CoreModuleInfo(
                 id = "armsx2",
                 displayName = "ARMSX2 Core (libretro)",
                 targetArch = "arm64-v8a",
                 license = "GPL-3.0",
-                installed = installed,
-                statusNote = note
+                installed = armsx2File != null,
+                statusNote = armsx2Note
             ),
             CoreModuleInfo(
                 id = "stub",
@@ -50,6 +103,75 @@ class CoreManager(private val context: Context) {
                 statusNote = "Built-in test core to verify BIOS, ROM picker, and DualShock 2 controls"
             )
         )
+
+        // Include any additional user-imported .so modular cores so users can switch freely.
+        coresDir.listFiles { f ->
+            f.isFile && f.extension.equals("so", ignoreCase = true) && f.name != "armsx2_libretro.so"
+        }?.sortedBy { it.name.lowercase() }?.forEach { file ->
+            val id = "custom:${file.nameWithoutExtension}"
+            modules.add(
+                CoreModuleInfo(
+                    id = id,
+                    displayName = file.nameWithoutExtension,
+                    targetArch = "arm64-v8a",
+                    license = "User-supplied",
+                    installed = true,
+                    statusNote = "Imported modular core (${file.length() / (1024 * 1024)} MB)"
+                )
+            )
+        }
+        return modules
+    }
+
+    fun resolveCoreSelection(preferredId: String, overrideId: String? = null): ResolvedCore {
+        val requested = overrideId?.takeIf { it.isNotBlank() } ?: preferredId
+        val stub = ResolvedCore(
+            id = "stub",
+            displayName = "Slate Diagnostic Core",
+            adapterSoPath = "$nativeLibDir/libcore_stub.so",
+            engineSoPath = null,
+            isBundled = true
+        )
+
+        if (requested == "stub") return stub
+
+        if (requested.startsWith("custom:")) {
+            val base = requested.removePrefix("custom:")
+            val customFile = File(coresDir, "$base.so")
+            if (customFile.exists()) {
+                return ResolvedCore(
+                    id = requested,
+                    displayName = base,
+                    adapterSoPath = "$nativeLibDir/libcore_armsx2.so",
+                    engineSoPath = customFile.absolutePath,
+                    isBundled = false
+                )
+            }
+        }
+
+        val bundled = getBundledArmsx2File()
+        if (bundled != null) {
+            return ResolvedCore(
+                id = "armsx2",
+                displayName = "ARMSX2 (Bundled)",
+                adapterSoPath = "$nativeLibDir/libcore_armsx2.so",
+                engineSoPath = bundled.absolutePath,
+                isBundled = true
+            )
+        }
+
+        val imported = File(coresDir, "armsx2_libretro.so")
+        if (imported.exists()) {
+            return ResolvedCore(
+                id = "armsx2",
+                displayName = "ARMSX2 (Imported)",
+                adapterSoPath = "$nativeLibDir/libcore_armsx2.so",
+                engineSoPath = imported.absolutePath,
+                isBundled = false
+            )
+        }
+
+        return stub
     }
 
     fun listDriverPacks(activeDriverName: String): List<DriverPackInfo> {
@@ -78,6 +200,32 @@ class CoreManager(private val context: Context) {
         return packs
     }
 
+    fun importCoreModule(uri: Uri): Result<String> = runCatching {
+        val name = queryDisplayName(uri) ?: "armsx2_libretro.so"
+        require(name.endsWith(".so", ignoreCase = true)) {
+            "Select an Android ARM64 modular core (.so) file such as armsx2_libretro.so."
+        }
+        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dest = File(coresDir, safeName)
+        val tmp = File(coresDir, "$safeName.tmp")
+        val md = MessageDigest.getInstance("SHA-256")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(tmp).use { output ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                    output.write(buf, 0, n)
+                }
+            }
+        } ?: error("Unable to read selected core module.")
+        if (dest.exists()) dest.delete()
+        check(tmp.renameTo(dest)) { "Failed to move core module into app storage." }
+        val sha = md.digest().joinToString("") { "%02x".format(it) }
+        "Imported $safeName (SHA-256: ${sha.take(12)}…)"
+    }
+
     fun importDriverPack(uri: Uri): Result<DriverPackInfo> = runCatching {
         val name = queryDisplayName(uri) ?: "custom_driver.zip"
         require(name.endsWith(".zip", ignoreCase = true)) {
@@ -98,32 +246,6 @@ class CoreManager(private val context: Context) {
             filePath = dest.absolutePath,
             active = false
         )
-    }
-
-    fun importCoreModule(uri: Uri): Result<String> = runCatching {
-        val name = queryDisplayName(uri) ?: "armsx2_libretro.so"
-        require(name.endsWith(".so", ignoreCase = true)) {
-            "Select an Android ARM64 modular core (.so) file such as armsx2_libretro.so."
-        }
-        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val dest = File(coresDir, safeName)
-        val tmp = File(coresDir, "$safeName.tmp")
-        val md = java.security.MessageDigest.getInstance("SHA-256")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(tmp).use { output ->
-                val buf = ByteArray(65536)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    md.update(buf, 0, n)
-                    output.write(buf, 0, n)
-                }
-            }
-        } ?: error("Unable to read selected core module.")
-        if (dest.exists()) dest.delete()
-        check(tmp.renameTo(dest)) { "Failed to move core module into app storage." }
-        val sha = md.digest().joinToString("") { "%02x".format(it) }
-        "Imported $safeName (SHA-256: ${sha.take(12)}…)"
     }
 
     private fun queryDisplayName(uri: Uri): String? {

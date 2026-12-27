@@ -48,14 +48,37 @@ fun SlateRoot(
     physicalGamepadDetected: Boolean
 ) {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("slate_settings", android.content.Context.MODE_PRIVATE) }
     var tab by remember { mutableStateOf(Tab.LIBRARY) }
     var roms by remember { mutableStateOf(romLibrary.loadRoms()) }
     var biosInfo by remember { mutableStateOf(biosManager.getInstalledBios()) }
-    var settings by remember { mutableStateOf(AppSettings()) }
+    var settings by remember {
+        mutableStateOf(
+            AppSettings(
+                preferredCoreId = prefs.getString("preferred_core", "armsx2") ?: "armsx2",
+                activeDriverName = prefs.getString("active_driver", "System Vulkan") ?: "System Vulkan",
+                activeLayoutProfile = prefs.getString("active_layout", "Default") ?: "Default"
+            )
+        )
+    }
     var layout by remember { mutableStateOf(layoutStore.loadProfile(settings.activeLayoutProfile)) }
     var activeRom by remember { mutableStateOf<RomItem?>(null) }
     var drivers by remember { mutableStateOf(coreManager.listDriverPacks(settings.activeDriverName)) }
     var cores by remember { mutableStateOf(coreManager.listCoreModules()) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        coreManager.ensureBundledResources()
+        cores = coreManager.listCoreModules()
+    }
+
+    fun updateSettings(next: AppSettings) {
+        settings = next
+        prefs.edit()
+            .putString("preferred_core", next.preferredCoreId)
+            .putString("active_driver", next.activeDriverName)
+            .putString("active_layout", next.activeLayoutProfile)
+            .apply()
+    }
 
     val pickRomLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -90,7 +113,7 @@ fun SlateRoot(
         if (uri != null) {
             coreManager.importDriverPack(uri)
                 .onSuccess { pack ->
-                    settings = settings.copy(activeDriverName = pack.name)
+                    updateSettings(settings.copy(activeDriverName = pack.name))
                     drivers = coreManager.listDriverPacks(pack.name)
                     Toast.makeText(context, "Imported ${pack.name}", Toast.LENGTH_SHORT).show()
                 }
@@ -107,6 +130,7 @@ fun SlateRoot(
             settings = settings,
             layout = layout,
             coreBridge = coreBridge,
+            coreManager = coreManager,
             physicalGamepadDetected = physicalGamepadDetected,
             onInputChange = { state ->
                 coreBridge.pushInput(state.buttons, state.leftX, state.leftY, state.rightX, state.rightY)
@@ -172,17 +196,18 @@ fun SlateRoot(
                     onImportCoreSo = { pickCoreLauncher.launch(arrayOf("*/*")) },
                     onImportDriverZip = { pickDriverLauncher.launch(arrayOf("application/zip", "*/*")) },
                     onSelectDriver = { drv ->
-                        settings = settings.copy(activeDriverName = drv.name)
+                        updateSettings(settings.copy(activeDriverName = drv.name))
                         drivers = coreManager.listDriverPacks(drv.name)
                     }
                 )
                 Tab.SETTINGS -> SettingsScreen(
                     settings = settings,
+                    cores = cores,
                     layoutProfiles = layoutStore.listProfileNames(),
                     currentLayout = layout,
-                    onSettingsChange = { settings = it },
+                    onSettingsChange = { updateSettings(it) },
                     onSelectLayoutProfile = { name ->
-                        settings = settings.copy(activeLayoutProfile = name)
+                        updateSettings(settings.copy(activeLayoutProfile = name))
                         layout = layoutStore.loadProfile(name)
                     },
                     onDeadzoneChange = { dz ->
