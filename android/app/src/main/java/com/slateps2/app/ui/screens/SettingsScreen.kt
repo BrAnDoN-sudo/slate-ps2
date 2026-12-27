@@ -175,6 +175,9 @@ fun SettingsScreen(
                 valueRange = 0.02f..0.35f,
                 colors = SliderDefaults.colors(thumbColor = SlateAccent, activeTrackColor = SlateAccent)
             )
+            ToggleRow("Show onscreen controls", settings.showTouchControls) {
+                onSettingsChange(settings.copy(showTouchControls = it))
+            }
             ToggleRow("Auto-hide when gamepad connects", settings.autoHideTouchControls) {
                 onSettingsChange(settings.copy(autoHideTouchControls = it))
             }

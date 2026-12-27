@@ -56,6 +56,7 @@ fun SlateRoot(
         mutableStateOf(
             AppSettings(
                 preferredCoreId = prefs.getString("preferred_core", "armsx2") ?: "armsx2",
+                showTouchControls = prefs.getBoolean("show_touch_controls", true),
                 activeDriverName = prefs.getString("active_driver", "System Vulkan") ?: "System Vulkan",
                 activeLayoutProfile = prefs.getString("active_layout", "Default") ?: "Default"
             )
@@ -75,6 +76,7 @@ fun SlateRoot(
         settings = next
         prefs.edit()
             .putString("preferred_core", next.preferredCoreId)
+            .putBoolean("show_touch_controls", next.showTouchControls)
             .putString("active_driver", next.activeDriverName)
             .putString("active_layout", next.activeLayoutProfile)
             .apply()
@@ -138,6 +140,9 @@ fun SlateRoot(
             onLayoutChange = { next ->
                 layout = next
                 layoutStore.saveProfile(next)
+            },
+            onToggleTouchControls = {
+                updateSettings(settings.copy(showTouchControls = !settings.showTouchControls))
             },
             onExit = {
                 coreBridge.close()

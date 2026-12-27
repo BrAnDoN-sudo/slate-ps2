@@ -10,6 +10,8 @@ object NativeCoreBridge {
         false
     }
 
+    external fun nativeCanOpenLibrary(libName: String): Boolean
+    external fun nativeGetLastError(): String
     external fun nativeLoadCore(coreSoPath: String): Boolean
     external fun nativeInitCore(
         biosDir: String,
@@ -36,6 +38,12 @@ class CoreBridge {
         private set
 
     fun isUsingNativeBridge(): Boolean = NativeCoreBridge.isNativeLoaded
+
+    fun canOpenLibrary(libName: String): Boolean =
+        NativeCoreBridge.isNativeLoaded && NativeCoreBridge.nativeCanOpenLibrary(libName)
+
+    fun getLastError(): String =
+        if (NativeCoreBridge.isNativeLoaded) NativeCoreBridge.nativeGetLastError() else "Native bridge not loaded"
 
     fun loadCore(adapterSoPath: String, libretroSoPath: String? = null, displayName: String = "ARMSX2"): Boolean {
         if (!NativeCoreBridge.isNativeLoaded) return false

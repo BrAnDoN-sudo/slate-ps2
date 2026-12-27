@@ -21,11 +21,15 @@ struct LoadedCore {
 };
 
 LoadedCore g_core;
+std::string g_last_error;
 
 void PS2CORE_CALL jni_log_cb(Ps2CoreLogLevel level, const char* msg, void*) {
     const int prio = (level == PS2CORE_LOG_ERROR) ? ANDROID_LOG_ERROR
                    : (level == PS2CORE_LOG_WARN)  ? ANDROID_LOG_WARN
                                                   : ANDROID_LOG_INFO;
+    if (level == PS2CORE_LOG_ERROR && msg && msg[0] != '\0') {
+        g_last_error = msg;
+    }
     __android_log_print(prio, "SlateCore", "%s", msg ? msg : "");
 }
 
@@ -50,29 +54,55 @@ void close_core() {
 } // namespace
 
 extern "C" JNIEXPORT jboolean JNICALL
+Java_com_slateps2_app_core_NativeCoreBridge_nativeCanOpenLibrary(
+    JNIEnv* env,
+    jobject,
+    jstring jLibName
+) {
+    const std::string name = jstring_to_std(env, jLibName);
+    if (name.empty()) return JNI_FALSE;
+    void* handle = dlopen(name.c_str(), RTLD_LAZY | RTLD_LOCAL);
+    if (!handle) {
+        return JNI_FALSE;
+    }
+    dlclose(handle);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_slateps2_app_core_NativeCoreBridge_nativeGetLastError(JNIEnv* env, jobject) {
+    return env->NewStringUTF(g_last_error.c_str());
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_slateps2_app_core_NativeCoreBridge_nativeLoadCore(
     JNIEnv* env,
     jobject,
     jstring jCoreSoPath
 ) {
     close_core();
+    g_last_error.clear();
     const std::string path = jstring_to_std(env, jCoreSoPath);
     void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
-        LOGE("dlopen failed for %s: %s", path.c_str(), dlerror());
+        const char* err = dlerror();
+        g_last_error = "dlopen(" + path + "): " + (err ? err : "unknown");
+        LOGE("%s", g_last_error.c_str());
         return JNI_FALSE;
     }
 
     auto get_vt = reinterpret_cast<Ps2CoreGetVTableFn>(dlsym(handle, PS2CORE_ENTRYPOINT_SYMBOL));
     if (!get_vt) {
-        LOGE("Missing %s in %s", PS2CORE_ENTRYPOINT_SYMBOL, path.c_str());
+        g_last_error = "Missing " PS2CORE_ENTRYPOINT_SYMBOL " in " + path;
+        LOGE("%s", g_last_error.c_str());
         dlclose(handle);
         return JNI_FALSE;
     }
 
     const Ps2CoreVTable* vt = get_vt();
     if (!vt || vt->abi_version != PS2CORE_ABI_VERSION) {
-        LOGE("ABI version mismatch loading %s", path.c_str());
+        g_last_error = "ABI mismatch loading " + path;
+        LOGE("%s", g_last_error.c_str());
         dlclose(handle);
         return JNI_FALSE;
     }
@@ -80,6 +110,7 @@ Java_com_slateps2_app_core_NativeCoreBridge_nativeLoadCore(
     Ps2CoreHostCallbacks cbs{jni_log_cb, nullptr, nullptr};
     Ps2CoreContext* ctx = nullptr;
     if (vt->create(&cbs, &ctx) != PS2CORE_OK || !ctx) {
+        g_last_error = "Failed to create context in " + path;
         dlclose(handle);
         return JNI_FALSE;
     }

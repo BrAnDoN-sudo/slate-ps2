@@ -1,5 +1,7 @@
 package com.slateps2.app.ui.screens
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
@@ -48,6 +50,7 @@ import com.slateps2.app.ui.controls.DualShockOverlay
 import com.slateps2.app.ui.theme.SlateAccent
 import com.slateps2.app.ui.theme.SlateBg
 import com.slateps2.app.ui.theme.SlateBorder
+import com.slateps2.app.ui.theme.SlateErr
 import com.slateps2.app.ui.theme.SlateMuted
 import com.slateps2.app.ui.theme.SlateOk
 import com.slateps2.app.ui.theme.SlateSurface
@@ -65,6 +68,7 @@ fun PlayScreen(
     physicalGamepadDetected: Boolean,
     onInputChange: (Ds2InputState) -> Unit,
     onLayoutChange: (Ds2LayoutProfile) -> Unit,
+    onToggleTouchControls: () -> Unit,
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
@@ -82,13 +86,25 @@ fun PlayScreen(
     val resolvedCore = remember(rom.id, settings.preferredCoreId) {
         coreManager.resolveCoreSelection(settings.preferredCoreId, rom.coreOverride)
     }
-    val showTouchOverlay = editMode || !(settings.autoHideTouchControls && physicalGamepadDetected)
+    val showTouchOverlay =
+        editMode || (settings.showTouchControls && !(settings.autoHideTouchControls && physicalGamepadDetected))
+
+    // Enter sensor-landscape during gameplay so DS2 controls sit on the edges, and restore on exit.
+    DisposableEffect(Unit) {
+        val activity = context as? Activity
+        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            activity?.requestedOrientation = prevOrientation
+        }
+    }
 
     // Boot core only after ANativeWindow surface exists so ARMSX2 creates its Vulkan swapchain cleanly.
     DisposableEffect(rom.id, settings.preferredCoreId, surfaceReady) {
         if (!surfaceReady) {
             onDispose {}
         } else {
+            var errorDetail = ""
             val loaded = if (coreBridge.isUsingNativeBridge()) {
                 val ok = coreBridge.loadCore(
                     adapterSoPath = resolvedCore.adapterSoPath,
@@ -102,7 +118,7 @@ fun PlayScreen(
                     val ssDir = File(context.filesDir, "savestates").apply { mkdirs() }.absolutePath
                     val cacheDir = context.cacheDir.absolutePath
                     val romPath = RomLibrary.resolveReadablePath(rom.uriString)
-                    coreBridge.initAndLoadGame(
+                    val rc = coreBridge.initAndLoadGame(
                         biosDir = biosDir,
                         memcardDir = mcDir,
                         savestateDir = ssDir,
@@ -110,18 +126,27 @@ fun PlayScreen(
                         driverPath = if (settings.activeDriverName == "System Vulkan") "" else settings.activeDriverName,
                         scale = settings.resolutionScale,
                         romPath = romPath
-                    ) == 0
+                    )
+                    if (rc != 0) {
+                        val nativeErr = coreBridge.getLastError()
+                        errorDetail = if (nativeErr.isNotBlank()) "($rc) $nativeErr" else "init/load returned $rc for $romPath"
+                        false
+                    } else {
+                        true
+                    }
                 } else {
+                    errorDetail = coreBridge.getLastError().ifBlank { "loadCore returned false for ${resolvedCore.adapterSoPath}" }
                     false
                 }
             } else {
+                errorDetail = "libslate_jni.so failed to load"
                 false
             }
             nativeReady = loaded
             telemetryText = if (loaded) {
                 "${resolvedCore.displayName} active"
             } else {
-                "Failed to start ${resolvedCore.displayName} (verify BIOS, resources & ROM access)"
+                errorDetail
             }
             onDispose {
                 coreBridge.close()
@@ -194,14 +219,14 @@ fun PlayScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .background(SlateSurface.copy(alpha = 0.78f))
-                        .border(1.dp, SlateBorder, RoundedCornerShape(16.dp))
+                        .background(SlateSurface.copy(alpha = 0.84f))
+                        .border(1.dp, if (nativeReady) SlateBorder else SlateErr.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                         .padding(horizontal = 24.dp, vertical = 18.dp)
                 ) {
                     Text(rom.title, color = SlateText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         "${resolvedCore.displayName} · ${settings.renderer.label}",
-                        color = if (nativeReady) SlateOk else SlateMuted,
+                        color = if (nativeReady) SlateOk else SlateErr,
                         fontSize = 12.sp
                     )
                     Text(
@@ -298,8 +323,14 @@ fun PlayScreen(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(onClick = { menuOpen = false }) { Text("Close Menu") }
-                        OutlinedButton(onClick = onExit) { Text("Exit Game") }
+                        OutlinedButton(onClick = {
+                            onToggleTouchControls()
+                            menuOpen = false
+                        }) {
+                            Text(if (settings.showTouchControls) "Hide Controls" else "Show Controls")
+                        }
+                        OutlinedButton(onClick = { menuOpen = false }) { Text("Close") }
+                        OutlinedButton(onClick = onExit) { Text("Exit") }
                     }
                 }
             }

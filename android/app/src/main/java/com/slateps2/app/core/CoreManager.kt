@@ -62,21 +62,28 @@ class CoreManager(private val context: Context) {
         }
     }
 
+    private fun isBundledLibPresent(soname: String): Boolean {
+        if (File(nativeLibDir, soname).exists()) return true
+        return NativeCoreBridge.isNativeLoaded && NativeCoreBridge.nativeCanOpenLibrary(soname)
+    }
+
     fun getBundledArmsx2File(): File? {
         val f = File(nativeLibDir, BUNDLED_ARMSX2_NAME)
         return if (f.exists()) f else null
     }
 
     fun listCoreModules(): List<CoreModuleInfo> {
-        val bundledArmsx2 = getBundledArmsx2File()
+        val bundledFile = getBundledArmsx2File()
+        val hasBundledArmsx2 = bundledFile != null || isBundledLibPresent(BUNDLED_ARMSX2_NAME)
         val importedArmsx2 = File(coresDir, "armsx2_libretro.so")
         val hasResources = resourcesDir.listFiles()?.isNotEmpty() == true
-        val armsx2File = bundledArmsx2 ?: importedArmsx2.takeIf { it.exists() }
+        val armsx2Available = hasBundledArmsx2 || importedArmsx2.exists()
         val armsx2Note = when {
-            bundledArmsx2 != null && hasResources ->
-                "Bundled in APK (${bundledArmsx2.length() / (1024 * 1024)} MB · commit ${PINNED_ARMSX2_COMMIT.take(7)})"
-            bundledArmsx2 != null ->
-                "Bundled in APK (${bundledArmsx2.length() / (1024 * 1024)} MB · resources pending extraction)"
+            hasBundledArmsx2 && hasResources ->
+                "Bundled in APK (commit ${PINNED_ARMSX2_COMMIT.take(7)})" +
+                    (bundledFile?.let { " · ${it.length() / (1024 * 1024)} MB" } ?: "")
+            hasBundledArmsx2 ->
+                "Bundled in APK (extracting resources…)"
             importedArmsx2.exists() && hasResources ->
                 "Imported (${importedArmsx2.length() / (1024 * 1024)} MB · custom)"
             importedArmsx2.exists() ->
@@ -91,7 +98,7 @@ class CoreManager(private val context: Context) {
                 displayName = "ARMSX2 Core (libretro)",
                 targetArch = "arm64-v8a",
                 license = "GPL-3.0",
-                installed = armsx2File != null,
+                installed = armsx2Available,
                 statusNote = armsx2Note
             ),
             CoreModuleInfo(
@@ -125,10 +132,11 @@ class CoreManager(private val context: Context) {
 
     fun resolveCoreSelection(preferredId: String, overrideId: String? = null): ResolvedCore {
         val requested = overrideId?.takeIf { it.isNotBlank() } ?: preferredId
+        // Use bare sonames for APK-bundled libraries so dlopen works when extractNativeLibs=false.
         val stub = ResolvedCore(
             id = "stub",
             displayName = "Slate Diagnostic Core",
-            adapterSoPath = "$nativeLibDir/libcore_stub.so",
+            adapterSoPath = "libcore_stub.so",
             engineSoPath = null,
             isBundled = true
         )
@@ -142,20 +150,19 @@ class CoreManager(private val context: Context) {
                 return ResolvedCore(
                     id = requested,
                     displayName = base,
-                    adapterSoPath = "$nativeLibDir/libcore_armsx2.so",
+                    adapterSoPath = "libcore_armsx2.so",
                     engineSoPath = customFile.absolutePath,
                     isBundled = false
                 )
             }
         }
 
-        val bundled = getBundledArmsx2File()
-        if (bundled != null) {
+        if (isBundledLibPresent(BUNDLED_ARMSX2_NAME)) {
             return ResolvedCore(
                 id = "armsx2",
                 displayName = "ARMSX2 (Bundled)",
-                adapterSoPath = "$nativeLibDir/libcore_armsx2.so",
-                engineSoPath = bundled.absolutePath,
+                adapterSoPath = "libcore_armsx2.so",
+                engineSoPath = BUNDLED_ARMSX2_NAME,
                 isBundled = true
             )
         }
@@ -165,7 +172,7 @@ class CoreManager(private val context: Context) {
             return ResolvedCore(
                 id = "armsx2",
                 displayName = "ARMSX2 (Imported)",
-                adapterSoPath = "$nativeLibDir/libcore_armsx2.so",
+                adapterSoPath = "libcore_armsx2.so",
                 engineSoPath = imported.absolutePath,
                 isBundled = false
             )
