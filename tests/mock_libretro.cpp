@@ -69,7 +69,28 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info* info) {
 }
 
 RETRO_API bool retro_load_game(const struct retro_game_info* game) {
-    return g_initialized && game && game->path && game->path[0] != '\0';
+    if (!g_initialized || !game || !game->path || game->path[0] == '\0') return false;
+    if (g_env) {
+        unsigned preferred = 0;
+        if (!g_env(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &preferred) || preferred != RETRO_HW_CONTEXT_VULKAN) {
+            return false;
+        }
+        static retro_hw_render_callback hw{};
+        hw.context_type = RETRO_HW_CONTEXT_VULKAN;
+        hw.version_major = 1;
+        hw.version_minor = 1;
+        if (!g_env(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw)) {
+            return false;
+        }
+        static retro_hw_render_context_negotiation_interface neg{
+            RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN,
+            RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION
+        };
+        if (!g_env(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, &neg)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 RETRO_API void retro_unload_game(void) {}

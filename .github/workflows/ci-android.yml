@@ -3,9 +3,9 @@ name: Android ARM64
 on:
   push:
     branches: [ main ]
-    paths: [ "android/**", "core-api/**", "core-common/**" ]
+    paths: [ "android/**", "core-api/**", "core-common/**", "modules/stub/**", "modules/armsx2/**" ]
   pull_request:
-    paths: [ "android/**", "core-api/**", "core-common/**" ]
+    paths: [ "android/**", "core-api/**", "core-common/**", "modules/stub/**", "modules/armsx2/**" ]
 
 jobs:
   android-apk:
@@ -19,12 +19,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.8"
+      - name: Install Android NDK & CMake
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
       - name: Unit tests (JVM)
         working-directory: android
         run: gradle testDebugUnitTest --no-daemon
-      - name: Build ARM64 debug APK
+      - name: Build ARM64 debug APK (with native JNI + 16K alignment)
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug -Pslate.enableNative=true --no-daemon
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:

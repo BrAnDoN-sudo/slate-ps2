@@ -53,6 +53,7 @@ fun BiosSetupScreen(
     drivers: List<DriverPackInfo>,
     onPickBios: () -> Unit,
     onRemoveBios: () -> Unit,
+    onImportCoreSo: () -> Unit,
     onImportDriverZip: () -> Unit,
     onSelectDriver: (DriverPackInfo) -> Unit
 ) {
@@ -196,12 +197,15 @@ fun BiosSetupScreen(
                         Text(core.statusNote, color = SlateMuted, fontSize = 11.sp)
                     }
                     Text(
-                        if (core.installed) "Ready" else "Phase 2",
+                        if (core.installed) "Ready" else "Not installed",
                         color = if (core.installed) SlateOk else SlateWarn,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+            }
+            OutlinedButton(onClick = onImportCoreSo) {
+                Text("Import Core Module (.so)")
             }
         }
 

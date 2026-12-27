@@ -73,6 +73,9 @@ struct BridgeState {
     bool game_loaded = false;
     bool paused = false;
     bool options_dirty = false;
+    bool hw_render_vulkan = false;
+    const retro_hw_render_context_negotiation_interface* vulkan_neg_iface = nullptr;
+    retro_hw_render_callback hw_render_cb{};
     uint64_t frames_rendered = 0;
     float last_frame_ms = 16.67f;
     double target_fps = 59.94;
@@ -163,6 +166,35 @@ bool retro_env_cb(unsigned cmd, void* data) {
 
         case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
             return true;
+
+        case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+            if (!data) return false;
+            *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_VULKAN;
+            return true;
+
+        case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+            if (!data) return false;
+            auto* cb = static_cast<retro_hw_render_callback*>(data);
+            if (cb->context_type != RETRO_HW_CONTEXT_VULKAN) {
+                return false;
+            }
+            b->hw_render_cb = *cb;
+            b->hw_render_vulkan = true;
+            b->log(PS2CORE_LOG_INFO, "Accepted Vulkan hw-render request from ARMSX2 core.");
+            return true;
+        }
+
+        case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: {
+            if (!data) return false;
+            auto* iface = static_cast<const retro_hw_render_context_negotiation_interface*>(data);
+            if (iface->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN) {
+                return false;
+            }
+            b->vulkan_neg_iface = iface;
+            b->log(PS2CORE_LOG_INFO, "Registered Vulkan context negotiation interface (v" +
+                std::to_string(iface->interface_version) + ").");
+            return true;
+        }
 
         default:
             return false;
