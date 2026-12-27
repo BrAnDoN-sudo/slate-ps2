@@ -25,17 +25,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.slateps2.app.model.AppSettings
+import com.slateps2.app.model.CoreModuleInfo
 import com.slateps2.app.model.Ds2LayoutProfile
 import com.slateps2.app.model.RendererMode
 import com.slateps2.app.ui.theme.SlateAccent
 import com.slateps2.app.ui.theme.SlateBorder
 import com.slateps2.app.ui.theme.SlateMuted
+import com.slateps2.app.ui.theme.SlateOk
 import com.slateps2.app.ui.theme.SlateSurface
 import com.slateps2.app.ui.theme.SlateText
 
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    cores: List<CoreModuleInfo>,
     layoutProfiles: List<String>,
     currentLayout: Ds2LayoutProfile,
     onSettingsChange: (AppSettings) -> Unit,
@@ -53,6 +56,53 @@ fun SettingsScreen(
         Column {
             Text("Settings", color = SlateText, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
             Text("Minimal defaults tuned for lighter ARM64 hardware", color = SlateMuted, fontSize = 12.sp)
+        }
+
+        SectionCard("Emulation Core") {
+            Text(
+                "ARMSX2 is selected by default. Switch here if you prefer the diagnostic core or another imported ARM64 .so module.",
+                color = SlateMuted,
+                fontSize = 12.sp
+            )
+            cores.forEach { core ->
+                val selected = settings.preferredCoreId == core.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, if (selected) SlateAccent else SlateBorder, RoundedCornerShape(10.dp))
+                        .clickable(enabled = core.installed) {
+                            onSettingsChange(settings.copy(preferredCoreId = core.id))
+                        }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            core.displayName,
+                            color = if (core.installed) SlateText else SlateMuted,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                        Text(core.statusNote, color = SlateMuted, fontSize = 11.sp)
+                    }
+                    Text(
+                        when {
+                            selected && core.installed -> "Active"
+                            core.installed -> "Select"
+                            else -> "Unavailable"
+                        },
+                        color = when {
+                            selected && core.installed -> SlateAccent
+                            core.installed -> SlateOk
+                            else -> SlateMuted
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
         SectionCard("Graphics & Core") {
