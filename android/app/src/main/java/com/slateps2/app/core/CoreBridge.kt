@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.view.Surface
 
+import java.util.concurrent.ConcurrentHashMap
+
 object NativeCoreBridge {
     val isNativeLoaded: Boolean = try {
         System.loadLibrary("slate_jni")
@@ -11,6 +13,8 @@ object NativeCoreBridge {
     } catch (_: UnsatisfiedLinkError) {
         false
     }
+
+    private val virtualUriMap = ConcurrentHashMap<String, String>()
 
     external fun nativeSetAppContext(context: Context)
     external fun nativeCanOpenLibrary(libName: String): Boolean
@@ -35,10 +39,20 @@ object NativeCoreBridge {
     external fun nativeUnloadAndClose()
     external fun nativeValidateBios(path: String): String
 
+    fun registerSafPath(context: Context, romId: String, fileName: String, uriString: String): String {
+        if (!uriString.startsWith("content://")) return uriString
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "game.iso" }
+        val virtualPath = "${context.cacheDir.absolutePath}/slate_rom/$romId/$safeName"
+        virtualUriMap[virtualPath] = uriString
+        return virtualPath
+    }
+
     @JvmStatic
-    fun openSafFd(context: Context, uriString: String, writeMode: Boolean): Int {
+    fun openSafFd(context: Context, pathOrUri: String, writeMode: Boolean): Int {
         return try {
-            val uri = Uri.parse(uriString)
+            val target = virtualUriMap[pathOrUri] ?: pathOrUri
+            if (!target.startsWith("content://")) return -1
+            val uri = Uri.parse(target)
             val mode = if (writeMode) "rw" else "r"
             context.contentResolver.openFileDescriptor(uri, mode)?.detachFd() ?: -1
         } catch (_: Throwable) {
@@ -58,6 +72,9 @@ class CoreBridge {
             NativeCoreBridge.nativeSetAppContext(context.applicationContext)
         }
     }
+
+    fun registerSafRom(context: Context, romId: String, fileName: String, uriString: String): String =
+        NativeCoreBridge.registerSafPath(context, romId, fileName, uriString)
 
     fun canOpenLibrary(libName: String): Boolean =
         NativeCoreBridge.isNativeLoaded && NativeCoreBridge.nativeCanOpenLibrary(libName)

@@ -118,7 +118,11 @@ fun PlayScreen(
                     val mcDir = File(context.filesDir, "memcards").apply { mkdirs() }.absolutePath
                     val ssDir = File(context.filesDir, "savestates").apply { mkdirs() }.absolutePath
                     val cacheDir = context.cacheDir.absolutePath
-                    val romPath = RomLibrary.resolveReadablePath(rom.uriString)
+                    val romPath = if (rom.uriString.startsWith("content://")) {
+                        coreBridge.registerSafRom(context, rom.id, rom.fileName, rom.uriString)
+                    } else {
+                        RomLibrary.resolveReadablePath(rom.uriString)
+                    }
                     val rc = coreBridge.initAndLoadGame(
                         biosDir = biosDir,
                         memcardDir = mcDir,
@@ -264,10 +268,10 @@ fun PlayScreen(
                 maxLines = 2,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 12.dp, top = 54.dp, end = 12.dp)
+                    .align(Alignment.TopCenter)
+                    .padding(start = 112.dp, top = 60.dp, end = 112.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.52f))
+                    .background(Color.Black.copy(alpha = 0.56f))
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
         }

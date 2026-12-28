@@ -126,6 +126,10 @@ struct retro_vfs_dir_handle;
 #define RETRO_VFS_SEEK_POSITION_CURRENT  1
 #define RETRO_VFS_SEEK_POSITION_END      2
 
+#define RETRO_VFS_STAT_IS_VALID             (1 << 0)
+#define RETRO_VFS_STAT_IS_DIRECTORY         (1 << 1)
+#define RETRO_VFS_STAT_IS_CHARACTER_SPECIAL (1 << 2)
+
 typedef const char* (*retro_vfs_get_path_t)(struct retro_vfs_file_handle* stream);
 typedef struct retro_vfs_file_handle* (*retro_vfs_open_t)(const char* path, unsigned mode, unsigned hints);
 typedef int (*retro_vfs_close_t)(struct retro_vfs_file_handle* stream);
@@ -137,8 +141,17 @@ typedef int64_t (*retro_vfs_write_t)(struct retro_vfs_file_handle* stream, const
 typedef int (*retro_vfs_flush_t)(struct retro_vfs_file_handle* stream);
 typedef int (*retro_vfs_remove_t)(const char* path);
 typedef int (*retro_vfs_rename_t)(const char* old_path, const char* new_path);
+typedef int64_t (*retro_vfs_truncate_t)(struct retro_vfs_file_handle* stream, int64_t length);
+typedef int (*retro_vfs_stat_t)(const char* path, int32_t* size);
+typedef int (*retro_vfs_mkdir_t)(const char* dir);
+typedef struct retro_vfs_dir_handle* (*retro_vfs_opendir_t)(const char* dir, bool include_hidden);
+typedef bool (*retro_vfs_readdir_t)(struct retro_vfs_dir_handle* dirstream);
+typedef const char* (*retro_vfs_dirent_get_name_t)(struct retro_vfs_dir_handle* dirstream);
+typedef bool (*retro_vfs_dirent_is_dir_t)(struct retro_vfs_dir_handle* dirstream);
+typedef int (*retro_vfs_closedir_t)(struct retro_vfs_dir_handle* dirstream);
 
 struct retro_vfs_interface {
+    /* VFS API v1 */
     retro_vfs_get_path_t get_path;
     retro_vfs_open_t open;
     retro_vfs_close_t close;
@@ -150,6 +163,16 @@ struct retro_vfs_interface {
     retro_vfs_flush_t flush;
     retro_vfs_remove_t remove;
     retro_vfs_rename_t rename;
+    /* VFS API v2 */
+    retro_vfs_truncate_t truncate;
+    /* VFS API v3 */
+    retro_vfs_stat_t stat;
+    retro_vfs_mkdir_t mkdir;
+    retro_vfs_opendir_t opendir;
+    retro_vfs_readdir_t readdir;
+    retro_vfs_dirent_get_name_t dirent_get_name;
+    retro_vfs_dirent_is_dir_t dirent_is_dir;
+    retro_vfs_closedir_t closedir;
 };
 
 struct retro_vfs_interface_info {
