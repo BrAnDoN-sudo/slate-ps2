@@ -94,6 +94,7 @@ struct BridgeState {
     uint64_t frames_rendered = 0;
     uint64_t presented_frames = 0;
     float last_frame_ms = 16.67f;
+    float measured_fps = 0.0f;
     double target_fps = 59.94;
     double sample_rate = 48000.0;
     std::chrono::steady_clock::time_point last_tick{};
@@ -718,6 +719,14 @@ Ps2CoreStatus PS2CORE_CALL armsx2_init(Ps2CoreContext* ctx, const Ps2CoreConfig*
     const std::string scale_opt = std::to_string(static_cast<int>(std::max(1.0f, cfg->resolution_scale)));
     b.core_options["armsx2_upscale_multiplier"] = scale_opt;
     b.core_options["armsx2_widescreen"] = cfg->widescreen_patch ? "enabled" : "disabled";
+    b.core_options["armsx2_widescreen_patches"] = cfg->widescreen_patch ? "enabled" : "disabled";
+    b.core_options["armsx2_vu1_thread"] = "on";
+    b.core_options["armsx2_instant_vu1"] = "enabled";
+    b.core_options["armsx2_hw_download_mode"] = "Unsynchronized";
+    b.core_options["armsx2_blending_accuracy"] = "Basic";
+    b.core_options["armsx2_dithering"] = "Off";
+    b.core_options["armsx2_fast_boot"] = "enabled";
+    b.vk_presenter.set_target_aspect(cfg->widescreen_patch ? (16.0f / 9.0f) : (4.0f / 3.0f));
 
     // Locate `armsx2_libretro.so` from explicit option or next to this adapter module.
     std::string target = b.core_options.count("libretro_core_path")
@@ -827,6 +836,8 @@ Ps2CoreStatus PS2CORE_CALL armsx2_load_game(Ps2CoreContext* ctx, const char* rom
     b.saw_error_message = false;
     b.frames_rendered = 0;
     b.presented_frames = 0;
+    b.measured_fps = 0.0f;
+    b.last_tick = std::chrono::steady_clock::now();
     return PS2CORE_OK;
 }
 
@@ -864,6 +875,8 @@ Ps2CoreStatus PS2CORE_CALL armsx2_reset(Ps2CoreContext* ctx) {
     b.saw_error_message = false;
     b.frames_rendered = 0;
     b.presented_frames = 0;
+    b.measured_fps = 0.0f;
+    b.last_tick = std::chrono::steady_clock::now();
     return PS2CORE_OK;
 }
 
@@ -878,7 +891,11 @@ Ps2CoreStatus PS2CORE_CALL armsx2_run_frame(Ps2CoreContext* ctx) {
     const auto now = std::chrono::steady_clock::now();
     const float dt = std::chrono::duration<float, std::milli>(now - b.last_tick).count();
     b.last_tick = now;
-    if (dt > 0.01f && dt < 1000.0f) b.last_frame_ms = dt;
+    if (dt > 0.5f && dt < 2000.0f) {
+        b.last_frame_ms = dt;
+        const float inst_fps = std::min(120.0f, 1000.0f / dt);
+        b.measured_fps = (b.measured_fps <= 0.0f) ? inst_fps : (b.measured_fps * 0.85f + inst_fps * 0.15f);
+    }
     ++b.frames_rendered;
     if (b.frames_rendered == 60 && !b.saw_error_message &&
         (b.presented_frames == 0 || !b.vk_presenter.has_image())) {
@@ -953,8 +970,10 @@ Ps2CoreStatus PS2CORE_CALL armsx2_get_telemetry(Ps2CoreContext* ctx, Ps2CoreTele
     const BridgeState& b = ctx->state;
     out_tel->frames_rendered = b.frames_rendered;
     out_tel->frame_time_ms = b.last_frame_ms;
-    out_tel->fps = (b.paused || b.last_frame_ms <= 0.0f) ? 0.0f : static_cast<float>(b.target_fps);
-    out_tel->speed_percent = b.paused ? 0.0f : 100.0f;
+    out_tel->fps = b.paused ? 0.0f : (b.measured_fps > 0.0f ? b.measured_fps : static_cast<float>(b.target_fps));
+    out_tel->speed_percent = (b.paused || b.target_fps <= 1.0)
+        ? 0.0f
+        : static_cast<float>((out_tel->fps / b.target_fps) * 100.0);
     out_tel->active_driver = b.active_driver.c_str();
     return PS2CORE_OK;
 }
