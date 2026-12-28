@@ -43,6 +43,7 @@ public:
     );
 
     bool resize_surface(void* native_window, uint32_t width, uint32_t height);
+    void set_target_aspect(float aspect);
     void* get_hw_render_interface();
     bool present_frame(uint32_t src_width = 0, uint32_t src_height = 0);
     void shutdown();

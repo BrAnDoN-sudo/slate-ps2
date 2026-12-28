@@ -79,7 +79,13 @@ void PS2CORE_CALL jni_log_cb(Ps2CoreLogLevel level, const char* msg, void*) {
                    : (level == PS2CORE_LOG_WARN)  ? ANDROID_LOG_WARN
                                                   : ANDROID_LOG_INFO;
     if (level == PS2CORE_LOG_ERROR && msg && msg[0] != '\0') {
-        g_last_error = msg;
+        const std::string s(msg);
+        const bool benign_nvm =
+            (s.find("MEC file") != std::string::npos || s.find(".nvm") != std::string::npos) &&
+            s.find("creating default") != std::string::npos;
+        if (!benign_nvm) {
+            g_last_error = s;
+        }
     }
     __android_log_print(prio, "SlateCore", "%s", msg ? msg : "");
 }

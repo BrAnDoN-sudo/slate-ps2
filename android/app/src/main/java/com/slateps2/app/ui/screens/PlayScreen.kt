@@ -160,22 +160,52 @@ fun PlayScreen(
         }
     }
 
+    DisposableEffect(nativeReady, paused) {
+        if (!nativeReady) {
+            onDispose {}
+        } else {
+            val running = java.util.concurrent.atomic.AtomicBoolean(true)
+            val emuThread = Thread({
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }
+                while (running.get()) {
+                    if (!paused) {
+                        coreBridge.stepFrame()
+                    } else {
+                        try {
+                            Thread.sleep(16L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+            }, "SlateEmu").apply {
+                isDaemon = true
+                start()
+            }
+            onDispose {
+                running.set(false)
+                emuThread.interrupt()
+                runCatching { emuThread.join(1500L) }
+            }
+        }
+    }
+
     LaunchedEffect(nativeReady, paused) {
         if (!nativeReady) return@LaunchedEffect
         while (true) {
-            if (!paused) {
-                coreBridge.stepFrame()
-            }
             val parts = coreBridge.getTelemetry().split("|")
             val nativeErr = coreBridge.getLastError()
             if (parts.size >= 4) {
-                telemetryText = if (nativeErr.isNotBlank()) {
-                    "f=${parts[2]} · ERR: $nativeErr"
-                } else {
-                    "f=${parts[2]} · ${parts[3]}"
+                val fps = parts[0].toFloatOrNull() ?: 0f
+                val frames = parts[2]
+                telemetryText = when {
+                    paused -> "PAUSED · f=$frames"
+                    nativeErr.isNotBlank() && fps <= 0.1f -> "f=$frames · ERR: $nativeErr"
+                    fps > 0.1f -> String.format("%.1f FPS · f=%s", fps, frames)
+                    else -> "f=$frames · ${parts[3]}"
                 }
             }
-            delay(16L)
+            delay(400L)
         }
     }
 

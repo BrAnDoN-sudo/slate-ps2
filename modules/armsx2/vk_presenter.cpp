@@ -155,11 +155,17 @@ struct VulkanPresenter::Impl {
     uint32_t sync_index = 0;
 
     std::mutex queue_mutex;
+    std::mutex present_mutex;
     RetroHwRenderInterfaceVulkan iface{};
     const RetroNegIfaceVulkan* neg_iface = nullptr;
     bool core_created_device = false;
     bool active = false;
     std::string driver_name = "system";
+
+    // Logical SurfaceView dimensions (used to prevent portrait currentExtent squish)
+    uint32_t view_width = 0;
+    uint32_t view_height = 0;
+    float target_aspect = 4.0f / 3.0f;
 
     // Per-frame state supplied by ARMSX2 before retro_video_refresh_t
     VkImage pending_image = VK_NULL_HANDLE;
@@ -168,6 +174,7 @@ struct VulkanPresenter::Impl {
     uint32_t last_src_width = 0;
     uint32_t last_src_height = 0;
     uint32_t frame_ring_count = 0;
+    bool logged_geometry = false;
     std::vector<VkSemaphore> pending_wait_sems;
     std::vector<VkCommandBuffer> pending_cmds;
     VkSemaphore pending_signal_sem = VK_NULL_HANDLE;
@@ -230,10 +237,25 @@ struct VulkanPresenter::Impl {
         }
         swap_format = chosen.format;
 
-        extent.width = (caps.currentExtent.width != UINT32_MAX) ? caps.currentExtent.width : std::max(1u, width);
-        extent.height = (caps.currentExtent.height != UINT32_MAX) ? caps.currentExtent.height : std::max(1u, height);
-        extent.width = std::clamp(extent.width, caps.minImageExtent.width, caps.maxImageExtent.width);
-        extent.height = std::clamp(extent.height, caps.minImageExtent.height, caps.maxImageExtent.height);
+        view_width = width > 0 ? width : view_width;
+        view_height = height > 0 ? height : view_height;
+
+        const VkSurfaceTransformFlagBitsKHR pre_transform =
+            (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+                ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                : caps.currentTransform;
+
+        // On Android (Pixel 8a / Mali-G715), caps.currentExtent can report the panel's
+        // portrait size (1080x2400) even when the SurfaceView is landscape (2400x1080).
+        // Prefer actual SurfaceView dimensions when using IDENTITY preTransform.
+        uint32_t req_w = (caps.currentExtent.width != UINT32_MAX) ? caps.currentExtent.width : std::max(1u, view_width);
+        uint32_t req_h = (caps.currentExtent.height != UINT32_MAX) ? caps.currentExtent.height : std::max(1u, view_height);
+        if (view_width > 0 && view_height > 0 && pre_transform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+            req_w = view_width;
+            req_h = view_height;
+        }
+        extent.width = std::clamp(req_w, caps.minImageExtent.width, caps.maxImageExtent.width);
+        extent.height = std::clamp(req_h, caps.minImageExtent.height, caps.maxImageExtent.height);
 
         uint32_t img_count = std::max(2u, std::min(3u, caps.minImageCount + 1));
         if (caps.maxImageCount > 0 && img_count > caps.maxImageCount) {
@@ -250,14 +272,18 @@ struct VulkanPresenter::Impl {
         sci.imageArrayLayers = 1;
         sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        sci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
-            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-            : caps.currentTransform;
+        sci.preTransform = pre_transform;
         sci.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
             ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
             : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
         sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
         sci.clipped = VK_TRUE;
+
+        log(PS2CORE_LOG_INFO,
+            "Swapchain view=" + std::to_string(view_width) + "x" + std::to_string(view_height) +
+            " cap=" + std::to_string(caps.currentExtent.width) + "x" + std::to_string(caps.currentExtent.height) +
+            " ext=" + std::to_string(extent.width) + "x" + std::to_string(extent.height) +
+            " xf=" + std::to_string(static_cast<unsigned>(pre_transform)));
 
         if (vkCreateSwapchainKHR(device, &sci, nullptr, &swapchain) != VK_SUCCESS) {
             log(PS2CORE_LOG_ERROR, "vkCreateSwapchainKHR failed.");
@@ -581,9 +607,16 @@ bool VulkanPresenter::initialize(
 }
 
 bool VulkanPresenter::resize_surface(void*, uint32_t width, uint32_t height) {
+    std::lock_guard<std::mutex> lock(impl_->present_mutex);
     if (!impl_->active || !impl_->device || !impl_->surface) return false;
     impl_->destroy_swapchain();
     return impl_->create_swapchain(width, height);
+}
+
+void VulkanPresenter::set_target_aspect(float aspect) {
+    if (aspect > 0.5f && aspect < 3.0f) {
+        impl_->target_aspect = aspect;
+    }
 }
 
 void* VulkanPresenter::get_hw_render_interface() {
@@ -591,6 +624,7 @@ void* VulkanPresenter::get_hw_render_interface() {
 }
 
 bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
+    std::lock_guard<std::mutex> present_lock(impl_->present_mutex);
     if (!impl_->active || impl_->frame_ring_count == 0 || impl_->swap_images.empty()) return false;
 
     FrameSync& fs = impl_->frames[impl_->sync_index % impl_->frame_ring_count];
@@ -603,7 +637,7 @@ bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
     );
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
         impl_->destroy_swapchain();
-        return impl_->create_swapchain(impl_->extent.width, impl_->extent.height);
+        return impl_->create_swapchain(impl_->view_width, impl_->view_height);
     }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
         impl_->log(PS2CORE_LOG_ERROR, "vkAcquireNextImageKHR failed: " + std::to_string(static_cast<int>(acq)));
@@ -670,20 +704,37 @@ bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
             );
         }
 
-        // Aspect-ratio-preserving center-fit destination rect.
-        const float dst_w = static_cast<float>(std::max(1u, impl_->extent.width));
-        const float dst_h = static_cast<float>(std::max(1u, impl_->extent.height));
-        const float src_aspect = static_cast<float>(bw) / static_cast<float>(bh);
-        const float dst_aspect = dst_w / dst_h;
-        int32_t out_x = 0, out_y = 0;
-        int32_t out_w = static_cast<int32_t>(dst_w);
-        int32_t out_h = static_cast<int32_t>(dst_h);
-        if (src_aspect > dst_aspect) {
-            out_h = std::max(1, static_cast<int32_t>(dst_w / src_aspect));
-            out_y = (static_cast<int32_t>(dst_h) - out_h) / 2;
+        // Compute target 4:3 (or 16:9 widescreen) rect in logical SurfaceView coordinates,
+        // then map into the physical swapchain extent so portrait-locked WSI buffers never squish.
+        const float logical_w = static_cast<float>(std::max(1u, impl_->view_width > 0 ? impl_->view_width : impl_->extent.width));
+        const float logical_h = static_cast<float>(std::max(1u, impl_->view_height > 0 ? impl_->view_height : impl_->extent.height));
+        const float ext_w = static_cast<float>(std::max(1u, impl_->extent.width));
+        const float ext_h = static_cast<float>(std::max(1u, impl_->extent.height));
+        const float display_aspect = impl_->target_aspect > 0.5f ? impl_->target_aspect : (4.0f / 3.0f);
+        const float logical_aspect = logical_w / logical_h;
+
+        float lx = 0.0f, ly = 0.0f, lw = logical_w, lh = logical_h;
+        if (display_aspect > logical_aspect) {
+            lh = logical_w / display_aspect;
+            ly = (logical_h - lh) * 0.5f;
         } else {
-            out_w = std::max(1, static_cast<int32_t>(dst_h * src_aspect));
-            out_x = (static_cast<int32_t>(dst_w) - out_w) / 2;
+            lw = logical_h * display_aspect;
+            lx = (logical_w - lw) * 0.5f;
+        }
+
+        const float sx = ext_w / logical_w;
+        const float sy = ext_h / logical_h;
+        const int32_t out_x0 = std::clamp(static_cast<int32_t>(lx * sx + 0.5f), 0, static_cast<int32_t>(impl_->extent.width) - 1);
+        const int32_t out_y0 = std::clamp(static_cast<int32_t>(ly * sy + 0.5f), 0, static_cast<int32_t>(impl_->extent.height) - 1);
+        const int32_t out_x1 = std::clamp(static_cast<int32_t>((lx + lw) * sx + 0.5f), out_x0 + 1, static_cast<int32_t>(impl_->extent.width));
+        const int32_t out_y1 = std::clamp(static_cast<int32_t>((ly + lh) * sy + 0.5f), out_y0 + 1, static_cast<int32_t>(impl_->extent.height));
+
+        if (!impl_->logged_geometry) {
+            impl_->logged_geometry = true;
+            impl_->log(PS2CORE_LOG_INFO,
+                "Blit src=" + std::to_string(bw) + "x" + std::to_string(bh) +
+                " dst=(" + std::to_string(out_x0) + "," + std::to_string(out_y0) + ")-(" +
+                std::to_string(out_x1) + "," + std::to_string(out_y1) + ")");
         }
 
         VkImageBlit blit{};
@@ -691,8 +742,8 @@ bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
         blit.srcOffsets[0] = {0, 0, 0};
         blit.srcOffsets[1] = {static_cast<int32_t>(bw), static_cast<int32_t>(bh), 1};
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        blit.dstOffsets[0] = {out_x, out_y, 0};
-        blit.dstOffsets[1] = {out_x + out_w, out_y + out_h, 1};
+        blit.dstOffsets[0] = {out_x0, out_y0, 0};
+        blit.dstOffsets[1] = {out_x1, out_y1, 1};
         impl_->vkCmdBlitImage(
             fs.cmd,
             impl_->pending_image,
@@ -787,7 +838,7 @@ bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
     const VkResult pres = impl_->vkQueuePresentKHR(impl_->queue, &pi);
     if (pres == VK_ERROR_OUT_OF_DATE_KHR) {
         impl_->destroy_swapchain();
-        impl_->create_swapchain(impl_->extent.width, impl_->extent.height);
+        impl_->create_swapchain(impl_->view_width, impl_->view_height);
     } else if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
         impl_->log(PS2CORE_LOG_ERROR, "vkQueuePresentKHR failed: " + std::to_string(static_cast<int>(pres)));
         return false;
@@ -801,6 +852,7 @@ bool VulkanPresenter::present_frame(uint32_t src_width, uint32_t src_height) {
 
 void VulkanPresenter::shutdown() {
     if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->present_mutex);
     if (impl_->device) {
         impl_->destroy_swapchain();
     }
@@ -832,6 +884,7 @@ void VulkanPresenter::shutdown() {
     impl_->last_src_width = 0;
     impl_->last_src_height = 0;
     impl_->frame_ring_count = 0;
+    impl_->logged_geometry = false;
     impl_->neg_iface = nullptr;
     impl_->core_created_device = false;
     impl_->active = false;
@@ -869,6 +922,7 @@ bool VulkanPresenter::initialize(
 }
 
 bool VulkanPresenter::resize_surface(void*, uint32_t, uint32_t) { return false; }
+void VulkanPresenter::set_target_aspect(float) {}
 void* VulkanPresenter::get_hw_render_interface() { return nullptr; }
 bool VulkanPresenter::present_frame(uint32_t, uint32_t) { return false; }
 void VulkanPresenter::shutdown() {}
