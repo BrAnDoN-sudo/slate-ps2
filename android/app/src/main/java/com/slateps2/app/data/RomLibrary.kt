@@ -152,19 +152,13 @@ class RomLibrary(private val context: Context) {
 
     companion object {
         /**
-         * Best-effort conversion of SAF external-storage document URIs into a POSIX
-         * path readable by ARMSX2 when the file lives under primary shared storage.
+         * Keep SAF `content://` URIs intact so ARMSX2 streams them through SlatePS2's
+         * `retro_vfs_interface` v1 bridge (`ContentResolver.openFileDescriptor`) under
+         * Android scoped storage without needing `MANAGE_EXTERNAL_STORAGE`.
          */
         fun resolveReadablePath(uriString: String): String {
             val uri = Uri.parse(uriString)
             if (uri.scheme == "file") return uri.path ?: uriString
-            if (uri.authority == "com.android.externalstorage.documents") {
-                val docId = runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull()
-                if (docId != null && docId.startsWith("primary:")) {
-                    val rel = docId.removePrefix("primary:")
-                    return "/storage/emulated/0/$rel"
-                }
-            }
             return uriString
         }
     }

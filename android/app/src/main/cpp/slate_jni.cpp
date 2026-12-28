@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <jni.h>
 
+#include <cstdint>
 #include <string>
 
 #include "ps2core/ps2core_api.h"
@@ -22,7 +23,49 @@ struct LoadedCore {
 
 LoadedCore g_core;
 ANativeWindow* g_window = nullptr;
+JavaVM* g_vm = nullptr;
+jobject g_app_ctx = nullptr;
+jclass g_bridge_cls = nullptr;
+jmethodID g_open_saf_mid = nullptr;
 std::string g_last_error;
+
+int slate_open_saf_fd(const char* uri_str, int write_mode) {
+    if (!uri_str || !g_vm || !g_app_ctx || !g_bridge_cls || !g_open_saf_mid) {
+        return -1;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const jint env_res = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (env_res == JNI_EDETACHED) {
+        if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) {
+            return -1;
+        }
+        attached = true;
+    } else if (env_res != JNI_OK || !env) {
+        return -1;
+    }
+
+    jstring juri = env->NewStringUTF(uri_str);
+    int fd = -1;
+    if (juri) {
+        fd = static_cast<int>(env->CallStaticIntMethod(
+            g_bridge_cls,
+            g_open_saf_mid,
+            g_app_ctx,
+            juri,
+            write_mode ? JNI_TRUE : JNI_FALSE
+        ));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            fd = -1;
+        }
+        env->DeleteLocalRef(juri);
+    }
+    if (attached) {
+        g_vm->DetachCurrentThread();
+    }
+    return fd;
+}
 
 void release_window() {
     if (g_window) {
@@ -61,6 +104,39 @@ void close_core() {
 }
 
 } // namespace
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    g_vm = vm;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env) {
+        jclass local = env->FindClass("com/slateps2/app/core/NativeCoreBridge");
+        if (local) {
+            g_bridge_cls = reinterpret_cast<jclass>(env->NewGlobalRef(local));
+            g_open_saf_mid = env->GetStaticMethodID(
+                g_bridge_cls,
+                "openSafFd",
+                "(Landroid/content/Context;Ljava/lang/String;Z)I"
+            );
+            env->DeleteLocalRef(local);
+        }
+    }
+    return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_slateps2_app_core_NativeCoreBridge_nativeSetAppContext(
+    JNIEnv* env,
+    jobject,
+    jobject context
+) {
+    if (g_app_ctx) {
+        env->DeleteGlobalRef(g_app_ctx);
+        g_app_ctx = nullptr;
+    }
+    if (context) {
+        g_app_ctx = env->NewGlobalRef(context);
+    }
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_slateps2_app_core_NativeCoreBridge_nativeCanOpenLibrary(
@@ -125,6 +201,10 @@ Java_com_slateps2_app_core_NativeCoreBridge_nativeLoadCore(
     }
 
     g_core = {handle, vt, ctx};
+    if (vt->set_option) {
+        const std::string opener_addr = std::to_string(reinterpret_cast<uintptr_t>(&slate_open_saf_fd));
+        vt->set_option(ctx, "slate_saf_opener", opener_addr.c_str());
+    }
     LOGI("Loaded modular core from %s", path.c_str());
     return JNI_TRUE;
 }

@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +25,10 @@
     static void close_lib(LibHandle h) { FreeLibrary(h); }
 #else
     #include <dlfcn.h>
+    #include <cerrno>
+    #include <fcntl.h>
+    #include <sys/stat.h>
+    #include <unistd.h>
     using LibHandle = void*;
     static LibHandle open_lib(const char* p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
     static void* get_sym(LibHandle h, const char* s) { return dlsym(h, s); }
@@ -30,6 +36,9 @@
 #endif
 
 namespace {
+
+using SafOpenFn = int (*)(const char* uri, int write_mode);
+static SafOpenFn g_saf_open_fn = nullptr;
 
 namespace fs = std::filesystem;
 
@@ -76,6 +85,7 @@ struct BridgeState {
     bool paused = false;
     bool options_dirty = false;
     bool hw_render_vulkan = false;
+    bool saw_error_message = false;
     const retro_hw_render_context_negotiation_interface* vulkan_neg_iface = nullptr;
     retro_hw_render_callback hw_render_cb{};
     slate::armsx2::VulkanPresenter vk_presenter;
@@ -109,6 +119,131 @@ void retro_log_thunk(int level, const char* fmt, ...) {
     g_active_bridge->log(lvl, buf);
 }
 
+#if !defined(_WIN32)
+struct SlateVfsFile {
+    int fd = -1;
+    std::string path;
+};
+
+const char* vfs_get_path(retro_vfs_file_handle* stream) {
+    auto* f = reinterpret_cast<SlateVfsFile*>(stream);
+    return f ? f->path.c_str() : "";
+}
+
+retro_vfs_file_handle* vfs_open(const char* path, unsigned mode, unsigned) {
+    if (!path || path[0] == '\0') return nullptr;
+    const bool wants_write = (mode & RETRO_VFS_FILE_ACCESS_WRITE) != 0;
+    const bool wants_read = (mode & RETRO_VFS_FILE_ACCESS_READ) != 0;
+    const bool keep_existing = (mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING) != 0;
+
+    int fd = -1;
+    if (std::strncmp(path, "content://", 10) == 0) {
+        if (!g_saf_open_fn) return nullptr;
+        fd = g_saf_open_fn(path, wants_write ? 1 : 0);
+    } else {
+        int flags = O_RDONLY;
+        if (wants_read && wants_write) {
+            flags = O_RDWR | (keep_existing ? 0 : (O_CREAT | O_TRUNC));
+        } else if (wants_write) {
+            flags = O_WRONLY | O_CREAT | (keep_existing ? 0 : O_TRUNC);
+        }
+        fd = ::open(path, flags, 0666);
+    }
+    if (fd < 0) return nullptr;
+    auto* f = new SlateVfsFile{fd, path};
+    return reinterpret_cast<retro_vfs_file_handle*>(f);
+}
+
+int vfs_close(retro_vfs_file_handle* stream) {
+    auto* f = reinterpret_cast<SlateVfsFile*>(stream);
+    if (!f) return -1;
+    const int rc = ::close(f->fd);
+    delete f;
+    return rc;
+}
+
+int64_t vfs_size(retro_vfs_file_handle* stream) {
+    auto* f = reinterpret_cast<SlateVfsFile*>(stream);
+    if (!f) return -1;
+    struct stat st{};
+    if (::fstat(f->fd, &st) == 0 && st.st_size > 0) {
+        return static_cast<int64_t>(st.st_size);
+    }
+    const off_t cur = ::lseek(f->fd, 0, SEEK_CUR);
+    const off_t end = ::lseek(f->fd, 0, SEEK_END);
+    if (cur >= 0) ::lseek(f->fd, cur, SEEK_SET);
+    return end >= 0 ? static_cast<int64_t>(end) : -1;
+}
+
+int64_t vfs_tell(retro_vfs_file_handle* stream) {
+    auto* f = reinterpret_cast<SlateVfsFile*>(stream);
+    if (!f) return -1;
+    return static_cast<int64_t>(::lseek(f->fd, 0, SEEK_CUR));
+}
+
+int64_t vfs_seek(retro_vfs_file_handle* stream, int64_t offset, int seek_position) {
+    auto* f = reinterpret_cast<SlateVfsFile*>(stream);
+    if (!f) return -1;
+    const int whence = (seek_position == RETRO_VFS_SEEK_POSITION_CURRENT) ? SEEK_CUR
+                     : (seek_position == RETRO_VFS_SEEK_POSITION_END)     ? SEEK_END
+                                                                          : SEEK_SET;
+    return static_cast<int64_t>(::lseek(f->fd, static_cast<off_t>(offset), whence));
+}
+
+int64_t vfs_read(retro_vfs_file_handle* stream, void* s, uint64_t len) {
+    auto* f = reinterpret_cast<SlateVfsFile*>(stream);
+    if (!f || (!s && len > 0)) return -1;
+    uint8_t* dst = static_cast<uint8_t*>(s);
+    uint64_t total = 0;
+    while (total < len) {
+        const ssize_t n = ::read(f->fd, dst + total, static_cast<size_t>(len - total));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return total > 0 ? static_cast<int64_t>(total) : -1;
+        }
+        if (n == 0) break;
+        total += static_cast<uint64_t>(n);
+    }
+    return static_cast<int64_t>(total);
+}
+
+int64_t vfs_write(retro_vfs_file_handle* stream, const void* s, uint64_t len) {
+    auto* f = reinterpret_cast<SlateVfsFile*>(stream);
+    if (!f || (!s && len > 0)) return -1;
+    const uint8_t* src = static_cast<const uint8_t*>(s);
+    uint64_t total = 0;
+    while (total < len) {
+        const ssize_t n = ::write(f->fd, src + total, static_cast<size_t>(len - total));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return total > 0 ? static_cast<int64_t>(total) : -1;
+        }
+        total += static_cast<uint64_t>(n);
+    }
+    return static_cast<int64_t>(total);
+}
+
+int vfs_flush(retro_vfs_file_handle*) { return 0; }
+int vfs_remove(const char* path) { return path ? ::unlink(path) : -1; }
+int vfs_rename(const char* old_p, const char* new_p) {
+    return (old_p && new_p) ? ::rename(old_p, new_p) : -1;
+}
+
+retro_vfs_interface kVfsV1 = {
+    vfs_get_path,
+    vfs_open,
+    vfs_close,
+    vfs_size,
+    vfs_tell,
+    vfs_seek,
+    vfs_read,
+    vfs_write,
+    vfs_flush,
+    vfs_remove,
+    vfs_rename
+};
+#endif
+
 bool retro_env_cb(unsigned cmd, void* data) {
     BridgeState* b = g_active_bridge;
     if (!b) return false;
@@ -129,6 +264,36 @@ bool retro_env_cb(unsigned cmd, void* data) {
             if (!data) return false;
             static_cast<retro_log_callback*>(data)->log = retro_log_thunk;
             return true;
+
+        case RETRO_ENVIRONMENT_SET_MESSAGE: {
+            if (!data) return false;
+            const auto* m = static_cast<const retro_message*>(data);
+            if (m->msg && m->msg[0] != '\0') {
+                b->saw_error_message = true;
+                b->log(PS2CORE_LOG_ERROR, std::string("ARMSX2: ") + m->msg);
+            }
+            return true;
+        }
+
+        case RETRO_ENVIRONMENT_SHUTDOWN:
+            if (!b->saw_error_message) {
+                b->saw_error_message = true;
+                b->log(PS2CORE_LOG_ERROR, "ARMSX2 core requested shutdown (VM exited or failed to boot).");
+            }
+            return true;
+
+#if !defined(_WIN32)
+        case RETRO_ENVIRONMENT_GET_VFS_INTERFACE: {
+            if (!data) return false;
+            auto* info = static_cast<retro_vfs_interface_info*>(data);
+            // ARMSX2 probes 3, 2, 1 descending; return true only for v1 (files only).
+            if (info->required_interface_version != 1u) {
+                return false;
+            }
+            info->iface = &kVfsV1;
+            return true;
+        }
+#endif
 
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             if (!data) return false;
@@ -558,6 +723,7 @@ Ps2CoreStatus PS2CORE_CALL armsx2_load_game(Ps2CoreContext* ctx, const char* rom
 
     b.game_loaded = true;
     b.paused = false;
+    b.saw_error_message = false;
     b.frames_rendered = 0;
     b.presented_frames = 0;
     return PS2CORE_OK;
@@ -594,6 +760,7 @@ Ps2CoreStatus PS2CORE_CALL armsx2_reset(Ps2CoreContext* ctx) {
     if (!b.game_loaded || !b.retro.reset) return PS2CORE_ERR_NOT_INITIALIZED;
     g_active_bridge = &b;
     b.retro.reset();
+    b.saw_error_message = false;
     b.frames_rendered = 0;
     b.presented_frames = 0;
     return PS2CORE_OK;
@@ -612,7 +779,8 @@ Ps2CoreStatus PS2CORE_CALL armsx2_run_frame(Ps2CoreContext* ctx) {
     b.last_tick = now;
     if (dt > 0.01f && dt < 1000.0f) b.last_frame_ms = dt;
     ++b.frames_rendered;
-    if (b.frames_rendered == 60 && (b.presented_frames == 0 || !b.vk_presenter.has_image())) {
+    if (b.frames_rendered == 60 && !b.saw_error_message &&
+        (b.presented_frames == 0 || !b.vk_presenter.has_image())) {
         b.log(PS2CORE_LOG_ERROR,
             "60f: pres=" + std::to_string(b.presented_frames) +
             " hw_vk=" + std::to_string(b.hw_render_vulkan ? 1 : 0) +
@@ -631,6 +799,11 @@ Ps2CoreStatus PS2CORE_CALL armsx2_set_input(Ps2CoreContext* ctx, uint32_t port, 
 
 Ps2CoreStatus PS2CORE_CALL armsx2_set_option(Ps2CoreContext* ctx, const char* key, const char* value) {
     if (!ctx || !key || !value) return PS2CORE_ERR_INVALID_ARG;
+    if (std::strcmp(key, "slate_saf_opener") == 0) {
+        const auto addr = static_cast<uintptr_t>(std::strtoull(value, nullptr, 10));
+        g_saf_open_fn = reinterpret_cast<SafOpenFn>(addr);
+        return PS2CORE_OK;
+    }
     ctx->state.core_options[key] = value;
     ctx->state.options_dirty = true;
     return PS2CORE_OK;

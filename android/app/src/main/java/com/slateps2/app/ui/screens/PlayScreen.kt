@@ -106,6 +106,7 @@ fun PlayScreen(
         } else {
             var errorDetail = ""
             val loaded = if (coreBridge.isUsingNativeBridge()) {
+                coreBridge.setAppContext(context)
                 val ok = coreBridge.loadCore(
                     adapterSoPath = resolvedCore.adapterSoPath,
                     libretroSoPath = resolvedCore.engineSoPath,
@@ -258,14 +259,15 @@ fun PlayScreen(
         } else {
             Text(
                 telemetryText,
-                color = SlateText.copy(alpha = 0.75f),
+                color = SlateText.copy(alpha = 0.85f),
                 fontSize = 10.sp,
+                maxLines = 2,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = 12.dp, top = 12.dp)
+                    .padding(start = 12.dp, top = 54.dp, end = 12.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.42f))
+                    .background(Color.Black.copy(alpha = 0.52f))
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
         }
