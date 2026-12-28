@@ -267,7 +267,9 @@ fun PlayScreen(
 
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
                             pendingSurface = null
-                            coreBridge.setSurface(null, 0, 0)
+                            if (!exiting.get()) {
+                                coreBridge.setSurface(null, 0, 0)
+                            }
                         }
                     })
                 }

@@ -829,7 +829,9 @@ Ps2CoreStatus PS2CORE_CALL armsx2_load_game(Ps2CoreContext* ctx, const char* rom
             std::to_string(b.surface.width) + "x" + std::to_string(b.surface.height) + ").");
     }
 
-    b.audio_sink.open(static_cast<int32_t>(b.sample_rate));
+    if (!b.audio_sink.open(static_cast<int32_t>(b.sample_rate))) {
+        b.log(PS2CORE_LOG_WARN, "Failed to open AAudio output stream.");
+    }
 
     b.game_loaded = true;
     b.paused = false;
@@ -845,17 +847,19 @@ Ps2CoreStatus PS2CORE_CALL armsx2_unload_game(Ps2CoreContext* ctx) {
     if (!ctx) return PS2CORE_ERR_INVALID_ARG;
     BridgeState& b = ctx->state;
     b.audio_sink.close();
+    // Unload BEFORE destroying VkDevice/VkInstance so ARMSX2 flushes memory cards
+    // and cleanly joins its CPU + MTGS threads while Vulkan handles are still valid.
+    if (b.game_loaded && b.retro.unload_game) {
+        g_active_bridge = &b;
+        b.retro.unload_game();
+        b.game_loaded = false;
+    }
     if (b.vk_presenter.is_active()) {
         if (b.hw_render_cb.context_destroy) {
             g_active_bridge = &b;
             b.hw_render_cb.context_destroy();
         }
         b.vk_presenter.shutdown();
-    }
-    if (b.game_loaded && b.retro.unload_game) {
-        g_active_bridge = &b;
-        b.retro.unload_game();
-        b.game_loaded = false;
     }
     return PS2CORE_OK;
 }
