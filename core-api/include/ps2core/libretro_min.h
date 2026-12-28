@@ -46,6 +46,7 @@ extern "C" {
 #define RETRO_ENVIRONMENT_GET_OVERSCAN            2
 #define RETRO_ENVIRONMENT_GET_CAN_DUPE            3
 #define RETRO_ENVIRONMENT_SET_MESSAGE             6
+#define RETRO_ENVIRONMENT_SHUTDOWN                7
 #define RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY    9
 #define RETRO_ENVIRONMENT_SET_PIXEL_FORMAT        10
 #define RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS   11
@@ -110,6 +111,55 @@ struct retro_hw_render_callback {
 struct retro_hw_render_context_negotiation_interface {
     unsigned interface_type;
     unsigned interface_version;
+};
+
+/* VFS API v1 (exact layout match with ARMSX2 3rdparty/libretro/libretro.h) */
+struct retro_vfs_file_handle;
+struct retro_vfs_dir_handle;
+
+#define RETRO_VFS_FILE_ACCESS_READ            (1 << 0)
+#define RETRO_VFS_FILE_ACCESS_WRITE           (1 << 1)
+#define RETRO_VFS_FILE_ACCESS_READ_WRITE      (RETRO_VFS_FILE_ACCESS_READ | RETRO_VFS_FILE_ACCESS_WRITE)
+#define RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING (1 << 2)
+
+#define RETRO_VFS_SEEK_POSITION_START    0
+#define RETRO_VFS_SEEK_POSITION_CURRENT  1
+#define RETRO_VFS_SEEK_POSITION_END      2
+
+typedef const char* (*retro_vfs_get_path_t)(struct retro_vfs_file_handle* stream);
+typedef struct retro_vfs_file_handle* (*retro_vfs_open_t)(const char* path, unsigned mode, unsigned hints);
+typedef int (*retro_vfs_close_t)(struct retro_vfs_file_handle* stream);
+typedef int64_t (*retro_vfs_size_t)(struct retro_vfs_file_handle* stream);
+typedef int64_t (*retro_vfs_tell_t)(struct retro_vfs_file_handle* stream);
+typedef int64_t (*retro_vfs_seek_t)(struct retro_vfs_file_handle* stream, int64_t offset, int seek_position);
+typedef int64_t (*retro_vfs_read_t)(struct retro_vfs_file_handle* stream, void* s, uint64_t len);
+typedef int64_t (*retro_vfs_write_t)(struct retro_vfs_file_handle* stream, const void* s, uint64_t len);
+typedef int (*retro_vfs_flush_t)(struct retro_vfs_file_handle* stream);
+typedef int (*retro_vfs_remove_t)(const char* path);
+typedef int (*retro_vfs_rename_t)(const char* old_path, const char* new_path);
+
+struct retro_vfs_interface {
+    retro_vfs_get_path_t get_path;
+    retro_vfs_open_t open;
+    retro_vfs_close_t close;
+    retro_vfs_size_t size;
+    retro_vfs_tell_t tell;
+    retro_vfs_seek_t seek;
+    retro_vfs_read_t read;
+    retro_vfs_write_t write;
+    retro_vfs_flush_t flush;
+    retro_vfs_remove_t remove;
+    retro_vfs_rename_t rename;
+};
+
+struct retro_vfs_interface_info {
+    uint32_t required_interface_version;
+    struct retro_vfs_interface* iface;
+};
+
+struct retro_message {
+    const char* msg;
+    unsigned frames;
 };
 
 #define RETRO_LOG_DEBUG 0

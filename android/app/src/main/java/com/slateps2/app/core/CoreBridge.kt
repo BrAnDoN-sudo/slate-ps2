@@ -1,5 +1,7 @@
 package com.slateps2.app.core
 
+import android.content.Context
+import android.net.Uri
 import android.view.Surface
 
 object NativeCoreBridge {
@@ -10,6 +12,7 @@ object NativeCoreBridge {
         false
     }
 
+    external fun nativeSetAppContext(context: Context)
     external fun nativeCanOpenLibrary(libName: String): Boolean
     external fun nativeGetLastError(): String
     external fun nativeLoadCore(coreSoPath: String): Boolean
@@ -31,6 +34,17 @@ object NativeCoreBridge {
     external fun nativeGetTelemetry(): String
     external fun nativeUnloadAndClose()
     external fun nativeValidateBios(path: String): String
+
+    @JvmStatic
+    fun openSafFd(context: Context, uriString: String, writeMode: Boolean): Int {
+        return try {
+            val uri = Uri.parse(uriString)
+            val mode = if (writeMode) "rw" else "r"
+            context.contentResolver.openFileDescriptor(uri, mode)?.detachFd() ?: -1
+        } catch (_: Throwable) {
+            -1
+        }
+    }
 }
 
 class CoreBridge {
@@ -38,6 +52,12 @@ class CoreBridge {
         private set
 
     fun isUsingNativeBridge(): Boolean = NativeCoreBridge.isNativeLoaded
+
+    fun setAppContext(context: Context) {
+        if (NativeCoreBridge.isNativeLoaded) {
+            NativeCoreBridge.nativeSetAppContext(context.applicationContext)
+        }
+    }
 
     fun canOpenLibrary(libName: String): Boolean =
         NativeCoreBridge.isNativeLoaded && NativeCoreBridge.nativeCanOpenLibrary(libName)
