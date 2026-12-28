@@ -46,7 +46,12 @@ fun SlateRoot(
     layoutStore: LayoutStore,
     coreManager: CoreManager,
     coreBridge: CoreBridge,
-    physicalGamepadDetected: Boolean
+    physicalGamepadDetected: Boolean,
+    onGameActiveChange: (Boolean) -> Unit = {},
+    onDeadzoneChange: (Float) -> Unit = {},
+    onTouchInput: (com.slateps2.app.model.Ds2InputState) -> Unit = { state ->
+        coreBridge.pushInput(state.buttons, state.leftX, state.leftY, state.rightX, state.rightY)
+    }
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("slate_settings", android.content.Context.MODE_PRIVATE) }
@@ -74,6 +79,14 @@ fun SlateRoot(
     androidx.compose.runtime.LaunchedEffect(Unit) {
         coreManager.ensureBundledResources()
         cores = coreManager.listCoreModules()
+    }
+
+    androidx.compose.runtime.LaunchedEffect(activeRom) {
+        onGameActiveChange(activeRom != null)
+    }
+
+    androidx.compose.runtime.LaunchedEffect(layout.stickDeadzone) {
+        onDeadzoneChange(layout.stickDeadzone)
     }
 
     fun updateSettings(next: AppSettings) {
@@ -139,9 +152,7 @@ fun SlateRoot(
             coreBridge = coreBridge,
             coreManager = coreManager,
             physicalGamepadDetected = physicalGamepadDetected,
-            onInputChange = { state ->
-                coreBridge.pushInput(state.buttons, state.leftX, state.leftY, state.rightX, state.rightY)
-            },
+            onInputChange = onTouchInput,
             onLayoutChange = { next ->
                 layout = next
                 layoutStore.saveProfile(next)
