@@ -24,6 +24,7 @@
     static void* get_sym(LibHandle h, const char* s) { return reinterpret_cast<void*>(GetProcAddress(h, s)); }
     static void close_lib(LibHandle h) { FreeLibrary(h); }
 #else
+    #include <dirent.h>
     #include <dlfcn.h>
     #include <cerrno>
     #include <fcntl.h>
@@ -130,6 +131,21 @@ const char* vfs_get_path(retro_vfs_file_handle* stream) {
     return f ? f->path.c_str() : "";
 }
 
+bool is_saf_path(const char* path) {
+    return path && (std::strncmp(path, "content://", 10) == 0 || std::strstr(path, "/slate_rom/") != nullptr);
+}
+
+int64_t fd_size_64(int fd) {
+    struct stat st{};
+    if (::fstat(fd, &st) == 0 && st.st_size > 0) {
+        return static_cast<int64_t>(st.st_size);
+    }
+    const off_t cur = ::lseek(fd, 0, SEEK_CUR);
+    const off_t end = ::lseek(fd, 0, SEEK_END);
+    if (cur >= 0) ::lseek(fd, cur, SEEK_SET);
+    return end >= 0 ? static_cast<int64_t>(end) : -1;
+}
+
 retro_vfs_file_handle* vfs_open(const char* path, unsigned mode, unsigned) {
     if (!path || path[0] == '\0') return nullptr;
     const bool wants_write = (mode & RETRO_VFS_FILE_ACCESS_WRITE) != 0;
@@ -137,7 +153,7 @@ retro_vfs_file_handle* vfs_open(const char* path, unsigned mode, unsigned) {
     const bool keep_existing = (mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING) != 0;
 
     int fd = -1;
-    if (std::strncmp(path, "content://", 10) == 0) {
+    if (is_saf_path(path)) {
         if (!g_saf_open_fn) return nullptr;
         fd = g_saf_open_fn(path, wants_write ? 1 : 0);
     } else {
@@ -164,15 +180,7 @@ int vfs_close(retro_vfs_file_handle* stream) {
 
 int64_t vfs_size(retro_vfs_file_handle* stream) {
     auto* f = reinterpret_cast<SlateVfsFile*>(stream);
-    if (!f) return -1;
-    struct stat st{};
-    if (::fstat(f->fd, &st) == 0 && st.st_size > 0) {
-        return static_cast<int64_t>(st.st_size);
-    }
-    const off_t cur = ::lseek(f->fd, 0, SEEK_CUR);
-    const off_t end = ::lseek(f->fd, 0, SEEK_END);
-    if (cur >= 0) ::lseek(f->fd, cur, SEEK_SET);
-    return end >= 0 ? static_cast<int64_t>(end) : -1;
+    return f ? fd_size_64(f->fd) : -1;
 }
 
 int64_t vfs_tell(retro_vfs_file_handle* stream) {
@@ -229,7 +237,92 @@ int vfs_rename(const char* old_p, const char* new_p) {
     return (old_p && new_p) ? ::rename(old_p, new_p) : -1;
 }
 
-retro_vfs_interface kVfsV1 = {
+int64_t vfs_truncate(retro_vfs_file_handle* stream, int64_t length) {
+    auto* f = reinterpret_cast<SlateVfsFile*>(stream);
+    if (!f) return -1;
+    return ::ftruncate(f->fd, static_cast<off_t>(length)) == 0 ? length : -1;
+}
+
+int vfs_stat(const char* path, int32_t* size) {
+    if (!path || path[0] == '\0') return 0;
+    if (is_saf_path(path)) {
+        if (!g_saf_open_fn) return 0;
+        const int fd = g_saf_open_fn(path, 0);
+        if (fd < 0) return 0;
+        if (size) {
+            const int64_t sz = fd_size_64(fd);
+            *size = sz >= 0 ? static_cast<int32_t>(sz) : 0;
+        }
+        ::close(fd);
+        return RETRO_VFS_STAT_IS_VALID;
+    }
+    struct stat st{};
+    if (::stat(path, &st) != 0) return 0;
+    if (size) *size = static_cast<int32_t>(st.st_size);
+    int flags = RETRO_VFS_STAT_IS_VALID;
+    if (S_ISDIR(st.st_mode)) flags |= RETRO_VFS_STAT_IS_DIRECTORY;
+    if (S_ISCHR(st.st_mode)) flags |= RETRO_VFS_STAT_IS_CHARACTER_SPECIAL;
+    return flags;
+}
+
+int vfs_mkdir(const char* dir) {
+    if (!dir || dir[0] == '\0') return -1;
+    if (::mkdir(dir, 0775) == 0) return 0;
+    return (errno == EEXIST) ? -2 : -1;
+}
+
+struct SlateVfsDir {
+    DIR* dir = nullptr;
+    struct dirent* entry = nullptr;
+    std::string base;
+    bool include_hidden = false;
+};
+
+retro_vfs_dir_handle* vfs_opendir(const char* dir, bool include_hidden) {
+    if (!dir || is_saf_path(dir)) return nullptr;
+    DIR* d = ::opendir(dir);
+    if (!d) return nullptr;
+    return reinterpret_cast<retro_vfs_dir_handle*>(new SlateVfsDir{d, nullptr, dir, include_hidden});
+}
+
+bool vfs_readdir(retro_vfs_dir_handle* dirstream) {
+    auto* d = reinterpret_cast<SlateVfsDir*>(dirstream);
+    if (!d || !d->dir) return false;
+    while ((d->entry = ::readdir(d->dir)) != nullptr) {
+        const char* name = d->entry->d_name;
+        if (std::strcmp(name, ".") == 0 || std::strcmp(name, "..") == 0) continue;
+        if (!d->include_hidden && name[0] == '.') continue;
+        return true;
+    }
+    return false;
+}
+
+const char* vfs_dirent_get_name(retro_vfs_dir_handle* dirstream) {
+    auto* d = reinterpret_cast<SlateVfsDir*>(dirstream);
+    return (d && d->entry) ? d->entry->d_name : "";
+}
+
+bool vfs_dirent_is_dir(retro_vfs_dir_handle* dirstream) {
+    auto* d = reinterpret_cast<SlateVfsDir*>(dirstream);
+    if (!d || !d->entry) return false;
+    if (d->entry->d_type == DT_DIR) return true;
+    if (d->entry->d_type == DT_UNKNOWN) {
+        struct stat st{};
+        const std::string full = d->base + "/" + d->entry->d_name;
+        return ::stat(full.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    }
+    return false;
+}
+
+int vfs_closedir(retro_vfs_dir_handle* dirstream) {
+    auto* d = reinterpret_cast<SlateVfsDir*>(dirstream);
+    if (!d) return -1;
+    const int rc = d->dir ? ::closedir(d->dir) : -1;
+    delete d;
+    return rc;
+}
+
+retro_vfs_interface kVfsV3 = {
     vfs_get_path,
     vfs_open,
     vfs_close,
@@ -240,7 +333,15 @@ retro_vfs_interface kVfsV1 = {
     vfs_write,
     vfs_flush,
     vfs_remove,
-    vfs_rename
+    vfs_rename,
+    vfs_truncate,
+    vfs_stat,
+    vfs_mkdir,
+    vfs_opendir,
+    vfs_readdir,
+    vfs_dirent_get_name,
+    vfs_dirent_is_dir,
+    vfs_closedir
 };
 #endif
 
@@ -286,11 +387,11 @@ bool retro_env_cb(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_VFS_INTERFACE: {
             if (!data) return false;
             auto* info = static_cast<retro_vfs_interface_info*>(data);
-            // ARMSX2 probes 3, 2, 1 descending; return true only for v1 (files only).
-            if (info->required_interface_version != 1u) {
+            if (info->required_interface_version > 3u) {
                 return false;
             }
-            info->iface = &kVfsV1;
+            info->required_interface_version = 3u;
+            info->iface = &kVfsV3;
             return true;
         }
 #endif
