@@ -1,5 +1,6 @@
 package com.slateps2.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.SurfaceHolder
@@ -57,6 +58,7 @@ import com.slateps2.app.ui.theme.SlateSurface
 import com.slateps2.app.ui.theme.SlateText
 import kotlinx.coroutines.delay
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun PlayScreen(
@@ -69,6 +71,7 @@ fun PlayScreen(
     onInputChange: (Ds2InputState) -> Unit,
     onLayoutChange: (Ds2LayoutProfile) -> Unit,
     onToggleTouchControls: () -> Unit,
+    onToggleFpsCounter: () -> Unit,
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
@@ -82,6 +85,23 @@ fun PlayScreen(
     var surfaceWidth by remember { mutableIntStateOf(0) }
     var surfaceHeight by remember { mutableIntStateOf(0) }
     var pendingSurface by remember { mutableStateOf<android.view.Surface?>(null) }
+    val exiting = remember { AtomicBoolean(false) }
+
+    val exitGame = {
+        if (exiting.compareAndSet(false, true)) {
+            menuOpen = false
+            editMode = false
+            onExit()
+        }
+    }
+
+    BackHandler {
+        when {
+            menuOpen -> menuOpen = false
+            editMode -> editMode = false
+            else -> exitGame()
+        }
+    }
 
     val resolvedCore = remember(rom.id, settings.preferredCoreId) {
         coreManager.resolveCoreSelection(settings.preferredCoreId, rom.coreOverride)
@@ -154,8 +174,9 @@ fun PlayScreen(
                 errorDetail
             }
             onDispose {
-                coreBridge.close()
+                exiting.set(true)
                 nativeReady = false
+                runCatching { coreBridge.close() }
             }
         }
     }
@@ -164,10 +185,10 @@ fun PlayScreen(
         if (!nativeReady) {
             onDispose {}
         } else {
-            val running = java.util.concurrent.atomic.AtomicBoolean(true)
+            val running = AtomicBoolean(true)
             val emuThread = Thread({
                 runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }
-                while (running.get()) {
+                while (running.get() && !exiting.get()) {
                     if (!paused) {
                         coreBridge.stepFrame()
                     } else {
@@ -185,14 +206,14 @@ fun PlayScreen(
             onDispose {
                 running.set(false)
                 emuThread.interrupt()
-                runCatching { emuThread.join(1500L) }
+                runCatching { emuThread.join(3000L) }
             }
         }
     }
 
-    LaunchedEffect(nativeReady, paused) {
-        if (!nativeReady) return@LaunchedEffect
-        while (true) {
+    LaunchedEffect(nativeReady, paused, settings.showFpsCounter) {
+        if (!nativeReady || !settings.showFpsCounter) return@LaunchedEffect
+        while (!exiting.get()) {
             val parts = coreBridge.getTelemetry().split("|")
             val nativeErr = coreBridge.getLastError()
             if (parts.size >= 4) {
@@ -290,7 +311,7 @@ fun PlayScreen(
                     )
                 }
             }
-        } else {
+        } else if (settings.showFpsCounter) {
             Text(
                 telemetryText,
                 color = SlateText.copy(alpha = 0.85f),
@@ -375,8 +396,16 @@ fun PlayScreen(
                         }) {
                             Text(if (settings.showTouchControls) "Hide Controls" else "Show Controls")
                         }
+                        OutlinedButton(onClick = {
+                            onToggleFpsCounter()
+                            menuOpen = false
+                        }) {
+                            Text(if (settings.showFpsCounter) "Hide FPS" else "Show FPS")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(onClick = { menuOpen = false }) { Text("Close") }
-                        OutlinedButton(onClick = onExit) { Text("Exit") }
+                        OutlinedButton(onClick = exitGame) { Text("Exit") }
                     }
                 }
             }

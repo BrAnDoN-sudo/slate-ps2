@@ -148,6 +148,9 @@ fun SettingsScreen(
             ToggleRow("Widescreen Patch (16:9)", settings.widescreenPatch) {
                 onSettingsChange(settings.copy(widescreenPatch = it))
             }
+            ToggleRow("Show FPS / frame counter", settings.showFpsCounter) {
+                onSettingsChange(settings.copy(showFpsCounter = it))
+            }
         }
 
         SectionCard("DualShock 2 Touch Controls") {

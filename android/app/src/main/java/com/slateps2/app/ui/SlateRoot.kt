@@ -57,6 +57,7 @@ fun SlateRoot(
         mutableStateOf(
             AppSettings(
                 preferredCoreId = prefs.getString("preferred_core", "armsx2") ?: "armsx2",
+                showFpsCounter = prefs.getBoolean("show_fps_counter", true),
                 showTouchControls = prefs.getBoolean("show_touch_controls", true),
                 activeDriverName = prefs.getString("active_driver", "System Vulkan") ?: "System Vulkan",
                 activeLayoutProfile = prefs.getString("active_layout", "Default") ?: "Default"
@@ -79,6 +80,7 @@ fun SlateRoot(
         settings = next
         prefs.edit()
             .putString("preferred_core", next.preferredCoreId)
+            .putBoolean("show_fps_counter", next.showFpsCounter)
             .putBoolean("show_touch_controls", next.showTouchControls)
             .putString("active_driver", next.activeDriverName)
             .putString("active_layout", next.activeLayoutProfile)
@@ -147,9 +149,13 @@ fun SlateRoot(
             onToggleTouchControls = {
                 updateSettings(settings.copy(showTouchControls = !settings.showTouchControls))
             },
+            onToggleFpsCounter = {
+                updateSettings(settings.copy(showFpsCounter = !settings.showFpsCounter))
+            },
             onExit = {
-                coreBridge.close()
+                // PlayScreen's DisposableEffects stop SlateEmu first, then close the core cleanly.
                 activeRom = null
+                biosInfo = biosManager.getInstalledBios()
             }
         )
         return

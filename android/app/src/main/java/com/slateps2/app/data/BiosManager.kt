@@ -62,18 +62,36 @@ class BiosManager(private val context: Context) {
     }
 
     fun getInstalledBios(): BiosInfo {
-        val candidate = biosDir.listFiles { f -> f.isFile && !f.name.endsWith(".importing") }
-            ?.maxByOrNull { it.lastModified() }
-            ?: return BiosInfo()
-        return try {
-            validateBiosBytes(candidate.name, candidate.readBytes())
-        } catch (ex: Exception) {
-            BiosInfo(
-                status = BiosStatus.INVALID,
-                fileName = candidate.name,
-                message = "Could not read stored BIOS: ${ex.message}"
-            )
+        val ignoredExts = setOf("importing", "mec", "nvm", "bak", "tmp", "ini", "txt", "json")
+        val preferredExts = setOf("bin", "rom", "bios", "dump")
+        val candidates = biosDir.listFiles { f ->
+            f.isFile && f.extension.lowercase() !in ignoredExts
+        }?.sortedWith(
+            compareByDescending<File> { it.length() >= MIN_BIOS_BYTES }
+                .thenByDescending { it.extension.lowercase() in preferredExts }
+                .thenByDescending { it.length() }
+                .thenByDescending { it.lastModified() }
+        ).orEmpty()
+
+        if (candidates.isEmpty()) return BiosInfo()
+
+        var firstResult: BiosInfo? = null
+        for (file in candidates) {
+            val res = try {
+                validateBiosBytes(file.name, file.readBytes())
+            } catch (ex: Exception) {
+                BiosInfo(
+                    status = BiosStatus.INVALID,
+                    fileName = file.name,
+                    message = "Could not read stored BIOS: ${ex.message}"
+                )
+            }
+            if (res.status == BiosStatus.VALID || res.status == BiosStatus.WARNING) {
+                return res
+            }
+            if (firstResult == null) firstResult = res
         }
+        return firstResult ?: BiosInfo()
     }
 
     fun removeInstalledBios() {
