@@ -9,16 +9,14 @@
 namespace slate::armsx2 {
 
 /*
- * Hosts the shared Vulkan context + Android swapchain presenter expected by
- * ARMSX2's `armsx2_libretro.so` (`VKLibretro` / `retro_hw_render_interface_vulkan`).
+ * Hosts the shared Vulkan context + swapchain presenter expected by ARMSX2's
+ * `armsx2_libretro.so` (`VKLibretro` / `retro_hw_render_interface_vulkan`).
  *
- * On Android (`__ANDROID__`), loads `libvulkan.so` dynamically (or a user-supplied
- * custom Vulkan driver `.so` path for MaliSX2/Turnip), creates the shared
- * VkInstance & VkSurfaceKHR from ANativeWindow*, calls ARMSX2's negotiation
- * `create_device`, builds the swapchain, exposes `retro_hw_render_interface_vulkan`,
- * and blits each rendered PS2 frame onto the screen.
- *
- * On non-Android/headless builds, stays inert so CTest verifies the bridge cleanly.
+ * - On Android (`__ANDROID__`), loads `libvulkan.so` dynamically and creates the
+ *   `VkSurfaceKHR` from `ANativeWindow*`.
+ * - On Linux (`SLATE_LINUX_VULKAN`), loads Vulkan via `SDL_Vulkan_GetVkGetInstanceProcAddr`
+ *   and creates the `VkSurfaceKHR` from `SDL_Window*`.
+ * - On headless builds, stays inert so CTest verifies the bridge cleanly.
  */
 class VulkanPresenter {
 public:

@@ -11,11 +11,15 @@
     #include <dlfcn.h>
     #include <vulkan/vulkan.h>
     #include <vulkan/vulkan_android.h>
+#elif defined(SLATE_LINUX_VULKAN)
+    #include <SDL2/SDL.h>
+    #include <SDL2/SDL_vulkan.h>
+    #include <vulkan/vulkan.h>
 #endif
 
 namespace slate::armsx2 {
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(SLATE_LINUX_VULKAN)
 
 namespace {
 
@@ -113,7 +117,9 @@ struct VulkanPresenter::Impl {
     PFN_vkDestroyDevice vkDestroyDevice = nullptr;
     PFN_vkGetDeviceQueue vkGetDeviceQueue = nullptr;
     PFN_vkDeviceWaitIdle vkDeviceWaitIdle = nullptr;
+#if defined(__ANDROID__)
     PFN_vkCreateAndroidSurfaceKHR vkCreateAndroidSurfaceKHR = nullptr;
+#endif
     PFN_vkDestroySurfaceKHR vkDestroySurfaceKHR = nullptr;
     PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR = nullptr;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfaceCapabilitiesKHR = nullptr;
@@ -245,9 +251,9 @@ struct VulkanPresenter::Impl {
                 ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
                 : caps.currentTransform;
 
-        // On Android (Pixel 8a / Mali-G715), caps.currentExtent can report the panel's
-        // portrait size (1080x2400) even when the SurfaceView is landscape (2400x1080).
-        // Prefer actual SurfaceView dimensions when using IDENTITY preTransform.
+        // On Android, caps.currentExtent can report the panel's portrait size even
+        // when the SurfaceView is landscape. Prefer actual view dimensions when using
+        // IDENTITY preTransform.
         uint32_t req_w = (caps.currentExtent.width != UINT32_MAX) ? caps.currentExtent.width : std::max(1u, view_width);
         uint32_t req_h = (caps.currentExtent.height != UINT32_MAX) ? caps.currentExtent.height : std::max(1u, view_height);
         if (view_width > 0 && view_height > 0 && pre_transform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
@@ -409,12 +415,13 @@ bool VulkanPresenter::initialize(
     impl_->log_fn = log_fn;
     impl_->log_ud = log_ud;
     if (!native_window) {
-        impl_->log(PS2CORE_LOG_WARN, "No ANativeWindow attached yet; Vulkan presenter waiting for surface.");
+        impl_->log(PS2CORE_LOG_WARN, "No native window attached yet; Vulkan presenter waiting for surface.");
         return false;
     }
 
-    const char* lib_path = "libvulkan.so";
     impl_->driver_name = custom_driver_path.empty() ? "system" : custom_driver_path;
+#if defined(__ANDROID__)
+    const char* lib_path = "libvulkan.so";
     impl_->vk_lib = dlopen(lib_path, RTLD_NOW | RTLD_LOCAL);
     if (!impl_->vk_lib) {
         impl_->log(PS2CORE_LOG_ERROR, "Failed to load libvulkan.so.");
@@ -427,6 +434,16 @@ bool VulkanPresenter::initialize(
         impl_->log(PS2CORE_LOG_ERROR, "libvulkan.so missing vkGetInstanceProcAddr.");
         return false;
     }
+#elif defined(SLATE_LINUX_VULKAN)
+    SDL_Window* sdl_win = static_cast<SDL_Window*>(native_window);
+    impl_->get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        SDL_Vulkan_GetVkGetInstanceProcAddr()
+    );
+    if (!impl_->get_instance_proc_addr) {
+        impl_->log(PS2CORE_LOG_ERROR, "SDL_Vulkan_GetVkGetInstanceProcAddr returned null.");
+        return false;
+    }
+#endif
 
     impl_->vkCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(
         impl_->get_instance_proc_addr(VK_NULL_HANDLE, "vkCreateInstance")
@@ -438,19 +455,35 @@ bool VulkanPresenter::initialize(
 
     VkApplicationInfo default_app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     default_app.pApplicationName = "SlatePS2";
-    default_app.applicationVersion = VK_MAKE_VERSION(0, 2, 0);
+    default_app.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
     default_app.pEngineName = "SlatePS2";
-    default_app.engineVersion = VK_MAKE_VERSION(0, 2, 0);
+    default_app.engineVersion = VK_MAKE_VERSION(1, 0, 0);
     default_app.apiVersion = VK_API_VERSION_1_1;
 
     const VkApplicationInfo* app_info = (neg && neg->get_application_info) ? neg->get_application_info() : nullptr;
     if (!app_info) app_info = &default_app;
 
-    const char* inst_exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+    std::vector<const char*> inst_exts;
+#if defined(__ANDROID__)
+    inst_exts.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+    inst_exts.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+#elif defined(SLATE_LINUX_VULKAN)
+    unsigned ext_count = 0;
+    if (!SDL_Vulkan_GetInstanceExtensions(sdl_win, &ext_count, nullptr) || ext_count == 0) {
+        impl_->log(PS2CORE_LOG_ERROR, "SDL_Vulkan_GetInstanceExtensions failed.");
+        return false;
+    }
+    inst_exts.resize(ext_count);
+    if (!SDL_Vulkan_GetInstanceExtensions(sdl_win, &ext_count, inst_exts.data())) {
+        impl_->log(PS2CORE_LOG_ERROR, "SDL_Vulkan_GetInstanceExtensions failed to enumerate names.");
+        return false;
+    }
+#endif
+
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = app_info;
-    ici.enabledExtensionCount = 2;
-    ici.ppEnabledExtensionNames = inst_exts;
+    ici.enabledExtensionCount = static_cast<uint32_t>(inst_exts.size());
+    ici.ppEnabledExtensionNames = inst_exts.data();
 
     if (impl_->vkCreateInstance(&ici, nullptr, &impl_->instance) != VK_SUCCESS) {
         impl_->log(PS2CORE_LOG_ERROR, "vkCreateInstance failed.");
@@ -462,19 +495,28 @@ bool VulkanPresenter::initialize(
     impl_->load_inst(impl_->vkGetPhysicalDeviceProperties, "vkGetPhysicalDeviceProperties");
     impl_->load_inst(impl_->vkGetPhysicalDeviceQueueFamilyProperties, "vkGetPhysicalDeviceQueueFamilyProperties");
     impl_->load_inst(impl_->vkCreateDevice, "vkCreateDevice");
+#if defined(__ANDROID__)
     impl_->load_inst(impl_->vkCreateAndroidSurfaceKHR, "vkCreateAndroidSurfaceKHR");
+#endif
     impl_->load_inst(impl_->vkDestroySurfaceKHR, "vkDestroySurfaceKHR");
     impl_->load_inst(impl_->vkGetPhysicalDeviceSurfaceSupportKHR, "vkGetPhysicalDeviceSurfaceSupportKHR");
     impl_->load_inst(impl_->vkGetPhysicalDeviceSurfaceCapabilitiesKHR, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     impl_->load_inst(impl_->vkGetPhysicalDeviceSurfaceFormatsKHR, "vkGetPhysicalDeviceSurfaceFormatsKHR");
     impl_->load_inst(impl_->get_device_proc_addr, "vkGetDeviceProcAddr");
 
+#if defined(__ANDROID__)
     VkAndroidSurfaceCreateInfoKHR asci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     asci.window = static_cast<ANativeWindow*>(native_window);
     if (impl_->vkCreateAndroidSurfaceKHR(impl_->instance, &asci, nullptr, &impl_->surface) != VK_SUCCESS) {
         impl_->log(PS2CORE_LOG_ERROR, "vkCreateAndroidSurfaceKHR failed.");
         return false;
     }
+#elif defined(SLATE_LINUX_VULKAN)
+    if (!SDL_Vulkan_CreateSurface(sdl_win, impl_->instance, &impl_->surface)) {
+        impl_->log(PS2CORE_LOG_ERROR, std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
+        return false;
+    }
+#endif
 
     uint32_t gpu_count = 0;
     impl_->vkEnumeratePhysicalDevices(impl_->instance, &gpu_count, nullptr);
@@ -868,9 +910,11 @@ void VulkanPresenter::shutdown() {
     if (impl_->instance && impl_->vkDestroyInstance) {
         impl_->vkDestroyInstance(impl_->instance, nullptr);
     }
+#if defined(__ANDROID__)
     if (impl_->vk_lib) {
         dlclose(impl_->vk_lib);
     }
+#endif
     impl_->vk_lib = nullptr;
     impl_->instance = VK_NULL_HANDLE;
     impl_->gpu = VK_NULL_HANDLE;
@@ -916,7 +960,7 @@ bool VulkanPresenter::initialize(
 ) {
     impl_->driver_name = custom_driver_path.empty() ? "headless" : custom_driver_path;
     if (log_fn) {
-        log_fn(PS2CORE_LOG_INFO, "VulkanPresenter running in headless (non-Android) mode.", log_ud);
+        log_fn(PS2CORE_LOG_INFO, "VulkanPresenter running in headless mode.", log_ud);
     }
     return false;
 }

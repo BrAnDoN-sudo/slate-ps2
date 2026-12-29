@@ -2,11 +2,7 @@
 
 #include <string>
 
-#if defined(_WIN32)
-    #include <windows.h>
-#else
-    #include <dlfcn.h>
-#endif
+#include <dlfcn.h>
 
 void register_test(const char* name, void (*fn)());
 void test_fail(const char* expr, const char* file, int line);
@@ -31,19 +27,11 @@ void PS2CORE_CALL on_rumble(float, float, void* ud) {
 
 void test_stub_core_dynamic_load_and_lifecycle() {
 #ifdef SLATE_STUB_CORE_PATH
-    #if defined(_WIN32)
-        HMODULE handle = LoadLibraryA(SLATE_STUB_CORE_PATH);
-        EXPECT_TRUE(handle != nullptr);
-        auto get_vt = reinterpret_cast<Ps2CoreGetVTableFn>(
-            GetProcAddress(handle, PS2CORE_ENTRYPOINT_SYMBOL)
-        );
-    #else
-        void* handle = dlopen(SLATE_STUB_CORE_PATH, RTLD_NOW);
-        EXPECT_TRUE(handle != nullptr);
-        auto get_vt = reinterpret_cast<Ps2CoreGetVTableFn>(
-            dlsym(handle, PS2CORE_ENTRYPOINT_SYMBOL)
-        );
-    #endif
+    void* handle = dlopen(SLATE_STUB_CORE_PATH, RTLD_NOW);
+    EXPECT_TRUE(handle != nullptr);
+    auto get_vt = reinterpret_cast<Ps2CoreGetVTableFn>(
+        dlsym(handle, PS2CORE_ENTRYPOINT_SYMBOL)
+    );
     EXPECT_TRUE(get_vt != nullptr);
     const Ps2CoreVTable* vt = get_vt();
     EXPECT_TRUE(vt != nullptr);
@@ -86,11 +74,7 @@ void test_stub_core_dynamic_load_and_lifecycle() {
     EXPECT_EQ(vt->unload_game(ctx), PS2CORE_OK);
     vt->destroy(ctx);
 
-    #if defined(_WIN32)
-        FreeLibrary(handle);
-    #else
-        dlclose(handle);
-    #endif
+    dlclose(handle);
 #else
     EXPECT_TRUE(false);
 #endif

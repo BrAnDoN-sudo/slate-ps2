@@ -24,7 +24,7 @@
       "asset_name": "malisx2-0.8.1-62af14b8d4.zip",
       "download_url": "https://github.com/bmdhacks/malisx2/releases/download/v0.8.1/malisx2-0.8.1-62af14b8d4.zip",
       "sha256_url": "https://github.com/bmdhacks/malisx2/releases/download/v0.8.1/malisx2-0.8.1-62af14b8d4.zip.sha256",
-      "target_gpus": "Arm Mali v7/v9/v11 (incl. Pixel 8a Mali-G715 / Tensor G3)",
+      "target_gpus": "Arm Mali v7/v9/v11",
       "size_bytes": 4448179
     }
   ]

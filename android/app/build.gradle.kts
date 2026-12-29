@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+base {
+    archivesName.set("SlatePS2-v1.0.0-android-arm64")
+}
+
 val enableNative: Boolean = (findProperty("slate.enableNative")?.toString()?.toBoolean() == true)
 val includeStubCore: Boolean = (findProperty("slate.includeStubCore")?.toString()?.toBooleanStrictOrNull() ?: true)
 
@@ -15,13 +19,13 @@ android {
         applicationId = "com.slateps2.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 100
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "INCLUDE_STUB_CORE", "$includeStubCore")
 
-        // Strictly ARM64-only: never bundle x86, x86_64, armeabi-v7a, or desktop PCSX2 code.
+        // Strictly ARM64-only: never bundle x86, x86_64, or armeabi-v7a.
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -49,10 +53,30 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("SLATE_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("SLATE_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("SLATE_KEY_ALIAS") ?: "slateps2"
+                keyPassword = System.getenv("SLATE_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Keep R8/shrinking off so JNI callbacks (NativeCoreBridge / openSafFd)
+            // remain intact without requiring a full post-R8 device re-verification.
+            isMinifyEnabled = false
+            isShrinkResources = false
+            val ksPath = System.getenv("SLATE_KEYSTORE_PATH")
+            signingConfig = if (!ksPath.isNullOrBlank()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

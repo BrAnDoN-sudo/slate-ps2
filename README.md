@@ -1,18 +1,33 @@
 # SlatePS2
 
-A sleek, minimalist cross-platform PlayStation 2 emulator frontend built for **Android (ARM64)** and **Windows (x86-64 / ARM64)** with a **modular core architecture** targeting **[ARMSX2](https://github.com/ARMSX2/ARMSX2)** and **[PCSX2](https://github.com/PCSX2/pcsx2)**.
+A sleek, minimalist PlayStation 2 emulator frontend built for **Android (ARM64)** and **Linux (`x86-64` / `arm64`)**, powered by a modular **[ARMSX2](https://github.com/ARMSX2/ARMSX2)** core.
 
 > **Legal notice:** SlatePS2 does **not** include, link to, or download any copyrighted PlayStation 2 BIOS files or game ROMs. You must dump your own BIOS and games from hardware and discs you own.
 
 ---
 
-## Why Modular Core Bundling?
+## Releases (`v1.0.0`)
 
-Android and Windows ship as **separate platform builds** (`.apk` for Android ARM64; `.exe`/`.zip` for Windows), while sharing the exact same C ABI, C++ utility library, config/layout JSON schemas, and design language from this single repository.
+Download ready-to-run builds from **[GitHub Releases](https://github.com/BrAnDoN-sudo/slate-ps2/releases)**:
 
-- **Android (`arm64-v8a` only):** Never bundles PCSX2 desktop code, `armeabi-v7a`, or `x86` slices. Keeps the base APK lightweight and loads `libcore_armsx2.so` as a modular core library.
-- **Custom GPU drivers (optional packs):** Pixel 8a (**Mali-G715** / Tensor G3) and Adreno users can import or fetch external Vulkan driver packs such as **[MaliSX2](https://github.com/bmdhacks/malisx2)** or **Turnip** without bloating the base APK.
-- **Windows:** Ships only `core_pcsx2.dll` (x86-64) or `core_armsx2.dll` (ARM64).
+| Platform | Artifact | Notes |
+| --- | --- | --- |
+| **Android (`arm64-v8a`)** | `SlatePS2-v1.0.0-android-arm64.apk` | Signed release APK with bundled `libarmsx2_libretro.so`, 16 KB page-aligned |
+| **Linux (`x86-64`)** | `SlatePS2-v1.0.0-linux-x86_64.tar.gz` | Native SDL2 + Vulkan frontend bundled with `libcore_armsx2.so` & `armsx2_libretro.so` |
+| **Linux (`arm64`)** | `SlatePS2-v1.0.0-linux-arm64.tar.gz` | Native SDL2 + Vulkan frontend bundled with `libcore_armsx2.so` & `armsx2_libretro.so` |
+| **Checksums** | `SHA256SUMS.txt` | SHA-256 verification hashes for all release assets |
+
+> **Note on Linux builds:** Desktop Linux ships a native **SDL2 + Vulkan** frontend (`slate-ps2`) compiled from this repository and sharing the same `ps2core_api` v1 ABI, `libcore_armsx2.so` adapter, Vulkan presenter, and ring-buffered audio sink—rather than executing an Android APK directly.
+
+---
+
+## Highlights
+
+- **Guided PS2 BIOS setup:** Built-in ROMDIR validator + SHA-256 verification with one-tap file picking that copies your BIOS into `pcsx2/bios/` automatically (ignoring `.mec`/`.nvm` sidecar files).
+- **Modular ARMSX2 core bundled out of the box:** No extra core downloads required after install. Optional custom `.so` cores and external Vulkan GPU driver packs (**[MaliSX2](https://github.com/bmdhacks/malisx2)**, **Turnip**) remain supported on Android.
+- **Sleek minimalist UI & DualShock 2 controls:** Onscreen DualShock 2 overlay with full Edit Mode, show/hide toggle, FPS counter toggle, and automatic Bluetooth/USB controller mapping (Android & Linux).
+- **Vulkan rendering & low-latency audio:** Centered 4:3 (or 16:9 widescreen) swapchain blit, callback-driven `AAudio` sink on Android and SDL2 audio sink on Linux, and clean exit teardown that flushes Memory Cards properly.
+- **Android-only ARM64 focus:** Android builds compile exclusively for `arm64-v8a` with no legacy 32-bit or x86 slices.
 
 ---
 
@@ -22,34 +37,24 @@ Android and Windows ship as **separate platform builds** (`.apk` for Android ARM
 | --- | --- |
 | `core-api/` | Thin versioned C ABI (`ps2core_api.h`) decoupling UIs from emulator cores |
 | `core-common/` | Shared C++20 code: PS2 BIOS ROMDIR validator + SHA-256, ROM scanner, config & DS2 layout JSON |
-| `modules/stub/` | Working diagnostic core implementing `ps2core_api` v1 (input/surface/BIOS pipeline test) |
-| `modules/armsx2/` | Phase 2 modular adapter scaffold for ARMSX2 (`libcore_armsx2.so`) |
-| `modules/pcsx2/` | Phase 3 modular adapter scaffold for PCSX2 (`core_pcsx2.dll`) |
-| `android/` | Kotlin + Jetpack Compose minimalist app, SAF ROM/BIOS pickers, DS2 overlay editor, JNI ABI loader |
-| `windows/` | Lightweight C++20 Windows host launcher & core runner |
+| `modules/armsx2/` | Shared `libretro → ps2core_api` v1 bridge (`libcore_armsx2.so`), Vulkan presenter, and audio sink |
+| `modules/stub/` | Diagnostic core implementing `ps2core_api` v1 for CI and automated testing |
+| `android/` | Kotlin + Jetpack Compose minimalist app, SAF VFS v3 bridge, DS2 overlay editor, Bluetooth controller mapper |
+| `linux/` | Native C++20 SDL2 + Vulkan desktop frontend, CLI tools, `.desktop` entry, and SVG icon |
 | `tests/` | Zero-dependency C++20 unit tests covering ABI, BIOS validation, ROM scanning, and config/layout JSON |
-| `docs/` | Architecture, legal BIOS dumping guide, and MaliSX2/Turnip driver notes |
+| `docs/` | Architecture, legal BIOS dumping guide, and custom Vulkan GPU driver notes |
 
 ---
 
-## Current Status — Phase 1 Complete (Foundation & Frontend MVP)
+## Building from Source (Linux Core, Desktop Frontend & Tests)
 
-- [x] GPL-3.0 monorepo layout & CI workflows
-- [x] Versioned C core ABI (`ps2core_api.h` v1)
-- [x] Shared C++20 library (`core-common`) with PS2 BIOS ROMDIR parser, SHA-256, ROM metadata parser, config & DS2 layout JSON
-- [x] Runnable `core_stub` diagnostic module & automated unit tests
-- [x] Android Jetpack Compose frontend: minimalist dark UI, guided BIOS importer (auto-copy + validate), ROM library, modular core/driver manager, customizable DualShock 2 onscreen overlay with live Edit Mode
-- [x] Windows C++20 host shell + CMake build
-- [x] **Phase 2 (Bridge & CI):** Pinned ARMSX2 commit (`6812270`), real `libretro → ps2core_api` v1 bridge (`libcore_armsx2.so`) verified against mock libretro core, `pcsx2/bios` + `pcsx2/resources` layout alignment, 16 KB ELF page-size alignment, MaliSX2 `v0.8.1` driver pack manifest parser, and Linux ARM64 CI workflow (`ci-armsx2-module.yml`)
-- [x] **Phase 2c (Bundled ARMSX2 & Core Switcher):** Settings **Emulation Core** selector (persisted via `SharedPreferences`) supporting bundled ARMSX2 (default), Diagnostic Core, or user-imported `.so` cores; auto-extraction of `assets/pcsx2/resources/`; `minSdk = 28`; and `ci-armsx2-android-full.yml` cross-compiling Android Bionic `libarmsx2_libretro.so` directly into the Full APK
-- [x] **Phase 2d (Vulkan Presenter & AAudio):** Implemented `VulkanPresenter` (`vk_presenter.cpp`: dynamic `libvulkan.so` loader, shared `VkDevice` negotiation, `retro_hw_render_interface_vulkan` v5 callbacks, `VkSwapchainKHR` blit), low-latency Android `AAudio` sink (`audio_sink_android.cpp`), `SurfaceView`-first boot ordering, SAF-to-POSIX ROM path helper, and exact `libretro_vulkan.h` ABI constants
-- [ ] **Phase 2e:** Verify live PS2 BIOS/ROM frame rendering & audio on Pixel 8a (and add `retro_vfs_interface` fallback for restricted SAF URIs if needed)
-- [ ] **Phase 3:** Pin PCSX2 submodule, compile `core_pcsx2.dll` (`x86-64`), ship Windows portable release
-- [ ] **Phase 4:** On-device Pixel 8a tuning (MaliSX2 vs system Vulkan driver, thermals, touch latency) + DualShock 2-inspired launcher icon refresh
+Prerequisites on Debian/Ubuntu:
 
----
+```bash
+sudo apt-get install -y cmake ninja-build pkg-config libsdl2-dev libvulkan-dev
+```
 
-## Quick Build (Core + Tests + Windows Host)
+Configure, build, and test:
 
 ```bash
 cmake -S . -B build -G Ninja
@@ -57,11 +62,15 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-To run the host shell against the diagnostic stub core:
+Run the desktop frontend (GUI launches automatically when no CLI action flag is passed):
 
 ```bash
-./build/windows/slate_host --core ./build/modules/stub/libcore_stub.so --frames 5
+./build/linux/slate-ps2
+./build/linux/slate-ps2 --help
+./build/linux/slate-ps2 --headless --core ./build/modules/stub/libcore_stub.so --frames 5
 ```
+
+---
 
 ## License
 

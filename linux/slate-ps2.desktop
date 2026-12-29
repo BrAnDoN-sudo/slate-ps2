@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SlatePS2
+Comment=Minimalist PlayStation 2 emulator powered by ARMSX2
+Exec=slate-ps2 %f
+Icon=slate-ps2
+Terminal=false
+Categories=Game;Emulator;
+MimeType=application/x-cd-image;application/x-iso9660-image;

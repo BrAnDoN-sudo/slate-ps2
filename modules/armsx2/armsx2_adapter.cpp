@@ -17,24 +17,16 @@
 #include <unordered_map>
 #include <vector>
 
-#if defined(_WIN32)
-    #include <windows.h>
-    using LibHandle = HMODULE;
-    static LibHandle open_lib(const char* p) { return LoadLibraryA(p); }
-    static void* get_sym(LibHandle h, const char* s) { return reinterpret_cast<void*>(GetProcAddress(h, s)); }
-    static void close_lib(LibHandle h) { FreeLibrary(h); }
-#else
-    #include <dirent.h>
-    #include <dlfcn.h>
-    #include <cerrno>
-    #include <fcntl.h>
-    #include <sys/stat.h>
-    #include <unistd.h>
-    using LibHandle = void*;
-    static LibHandle open_lib(const char* p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
-    static void* get_sym(LibHandle h, const char* s) { return dlsym(h, s); }
-    static void close_lib(LibHandle h) { dlclose(h); }
-#endif
+#include <dirent.h>
+#include <dlfcn.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+using LibHandle = void*;
+static LibHandle open_lib(const char* p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
+static void* get_sym(LibHandle h, const char* s) { return dlsym(h, s); }
+static void close_lib(LibHandle h) { dlclose(h); }
 
 namespace {
 
@@ -121,7 +113,6 @@ void retro_log_thunk(int level, const char* fmt, ...) {
     g_active_bridge->log(lvl, buf);
 }
 
-#if !defined(_WIN32)
 struct SlateVfsFile {
     int fd = -1;
     std::string path;
@@ -344,7 +335,6 @@ retro_vfs_interface kVfsV3 = {
     vfs_dirent_is_dir,
     vfs_closedir
 };
-#endif
 
 bool retro_env_cb(unsigned cmd, void* data) {
     BridgeState* b = g_active_bridge;
@@ -384,7 +374,6 @@ bool retro_env_cb(unsigned cmd, void* data) {
             }
             return true;
 
-#if !defined(_WIN32)
         case RETRO_ENVIRONMENT_GET_VFS_INTERFACE: {
             if (!data) return false;
             auto* info = static_cast<retro_vfs_interface_info*>(data);
@@ -395,7 +384,6 @@ bool retro_env_cb(unsigned cmd, void* data) {
             info->iface = &kVfsV3;
             return true;
         }
-#endif
 
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             if (!data) return false;
@@ -643,8 +631,16 @@ Ps2CoreStatus PS2CORE_CALL armsx2_get_info(Ps2CoreInfo* out_info) {
     out_info->abi_version = PS2CORE_ABI_VERSION;
     out_info->id = "armsx2";
     out_info->name = "ARMSX2 Modular Adapter";
-    out_info->version = "0.2.0-git6812270";
+    out_info->version = "1.0.0-git6812270";
+#if defined(__ANDROID__)
     out_info->target_arch = "arm64-v8a";
+#elif defined(__aarch64__) || defined(__arm64__)
+    out_info->target_arch = "aarch64";
+#elif defined(__x86_64__)
+    out_info->target_arch = "x86_64";
+#else
+    out_info->target_arch = "unknown";
+#endif
     out_info->license = "GPL-3.0";
     out_info->capability_flags =
         PS2CORE_FLAG_NEEDS_BIOS |
@@ -825,12 +821,12 @@ Ps2CoreStatus PS2CORE_CALL armsx2_load_game(Ps2CoreContext* ctx, const char* rom
             }
         }
     } else if (b.hw_render_vulkan) {
-        b.log(PS2CORE_LOG_ERROR, "Vulkan requested but ANativeWindow surface is not ready (" +
+        b.log(PS2CORE_LOG_ERROR, "Vulkan requested but native surface is not ready (" +
             std::to_string(b.surface.width) + "x" + std::to_string(b.surface.height) + ").");
     }
 
     if (!b.audio_sink.open(static_cast<int32_t>(b.sample_rate))) {
-        b.log(PS2CORE_LOG_WARN, "Failed to open AAudio output stream.");
+        b.log(PS2CORE_LOG_WARN, "Failed to open audio output stream.");
     }
 
     b.game_loaded = true;

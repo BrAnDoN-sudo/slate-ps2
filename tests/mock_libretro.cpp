@@ -4,11 +4,7 @@
 #include <cstring>
 #include <string>
 
-#if defined(_WIN32)
-    #define RETRO_API __declspec(dllexport)
-#else
-    #define RETRO_API __attribute__((visibility("default")))
-#endif
+#define RETRO_API __attribute__((visibility("default")))
 
 namespace {
 

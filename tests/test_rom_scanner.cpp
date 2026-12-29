@@ -16,7 +16,7 @@ void test_extensions() {
     EXPECT_TRUE(slate::is_supported_rom_extension(".cue"));
     EXPECT_TRUE(slate::is_supported_rom_extension(".elf"));
     EXPECT_TRUE(!slate::is_supported_rom_extension(".zip"));
-    EXPECT_TRUE(!slate::is_supported_rom_extension(".exe"));
+    EXPECT_TRUE(!slate::is_supported_rom_extension(".txt"));
 }
 
 void test_boot2_serial_parser() {

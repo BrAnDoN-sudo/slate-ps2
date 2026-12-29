@@ -9,11 +9,11 @@ extern "C" {
 typedef struct Ps2CoreContext Ps2CoreContext;
 
 /*
- * Every modular core shared library (libcore_armsx2.so, core_pcsx2.dll,
- * libcore_stub.so) exports a single symbol: `ps2core_get_vtable`.
+ * Every modular core shared library (libcore_armsx2.so, libcore_stub.so)
+ * exports a single symbol: `ps2core_get_vtable`.
  *
  * Keeping one entry point guarantees clean version checking across dynamic
- * loads on both Android (dlopen) and Windows (LoadLibraryW).
+ * loads on both Android and Linux (dlopen).
  */
 typedef struct Ps2CoreVTable {
     uint32_t abi_version;
