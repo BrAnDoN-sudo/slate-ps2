@@ -1,6 +1,6 @@
 # ARMSX2 Modular Core
 
-`libcore_armsx2.so` is a **libretro → `ps2core_api` v1 bridge** targeting ARMSX2's `armsx2_libretro.so` shared library on **Android (`arm64-v8a`)** and **Linux (`x86_64` / `aarch64`)**.
+`libcore_armsx2.so` is a **libretro → `ps2core_api` v1 bridge** targeting ARMSX2's `armsx2_libretro.so` shared library on **Android (`arm64-v8a`)** and **Linux (`aarch64`)**.
 
 ## Pinned Upstream Versions (`upstream.lock.json`)
 - **ARMSX2:** https://github.com/ARMSX2/ARMSX2 (GPL-3.0)
@@ -12,7 +12,7 @@
 
 ## Building
 - **Android (`arm64-v8a`):** `.github/workflows/ci-armsx2-android-full.yml` (and `.github/workflows/release.yml`) cross-compiles Bionic `libarmsx2_libretro.so` and bundles it directly into the signed release APK (`SlatePS2-v1.0.0-android-arm64.apk`).
-- **Linux (`x86_64` / `aarch64`):** `.github/workflows/release.yml` compiles `armsx2_libretro.so` against glibc, packages it alongside `slate-ps2`, `libcore_armsx2.so`, and `pcsx2/resources/` into platform tarballs.
+- **Linux (`aarch64`):** `.github/workflows/release.yml` compiles `armsx2_libretro.so` against glibc, packages it alongside `slate-ps2`, `libcore_armsx2.so`, and `pcsx2/resources/` into the Linux ARM64 tarball.
 
 ## Platform Backends
 - **Android:** `VulkanPresenter` (`VK_KHR_android_surface`) + callback-driven `AAudio` sink + SAF `content://` VFS v3 bridge.

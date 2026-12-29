@@ -1,6 +1,6 @@
 # SlatePS2
 
-A sleek, minimalist PlayStation 2 emulator frontend built for **Android (ARM64)** and **Linux (`x86-64` / `arm64`)**, powered by a modular **[ARMSX2](https://github.com/ARMSX2/ARMSX2)** core.
+A sleek, minimalist PlayStation 2 emulator frontend built for **Android (ARM64)** and **Linux (ARM64)**, powered by a modular **[ARMSX2](https://github.com/ARMSX2/ARMSX2)** core.
 
 > **Legal notice:** SlatePS2 does **not** include, link to, or download any copyrighted PlayStation 2 BIOS files or game ROMs. You must dump your own BIOS and games from hardware and discs you own.
 
@@ -13,11 +13,10 @@ Download ready-to-run builds from **[GitHub Releases](https://github.com/BrAnDoN
 | Platform | Artifact | Notes |
 | --- | --- | --- |
 | **Android (`arm64-v8a`)** | `SlatePS2-v1.0.0-android-arm64.apk` | Signed release APK with bundled `libarmsx2_libretro.so`, 16 KB page-aligned |
-| **Linux (`x86-64`)** | `SlatePS2-v1.0.0-linux-x86_64.tar.gz` | Native SDL2 + Vulkan frontend bundled with `libcore_armsx2.so` & `armsx2_libretro.so` |
 | **Linux (`arm64`)** | `SlatePS2-v1.0.0-linux-arm64.tar.gz` | Native SDL2 + Vulkan frontend bundled with `libcore_armsx2.so` & `armsx2_libretro.so` |
 | **Checksums** | `SHA256SUMS.txt` | SHA-256 verification hashes for all release assets |
 
-> **Note on Linux builds:** Desktop Linux ships a native **SDL2 + Vulkan** frontend (`slate-ps2`) compiled from this repository and sharing the same `ps2core_api` v1 ABI, `libcore_armsx2.so` adapter, Vulkan presenter, and ring-buffered audio sink—rather than executing an Android APK directly.
+> **Note on Linux builds:** Desktop Linux ships a native **SDL2 + Vulkan** frontend (`slate-ps2`) compiled from this repository and sharing the same `ps2core_api` v1 ABI, `libcore_armsx2.so` adapter, Vulkan presenter, and ring-buffered audio sink—rather than executing an Android APK directly. Linux release binaries target **ARM64 (`aarch64`)** to match the ARM64-focused ARMSX2 core.
 
 ---
 
