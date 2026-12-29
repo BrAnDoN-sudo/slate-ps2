@@ -232,9 +232,9 @@ jobs:
             libgudev-1.0-dev libinput-dev libopengl-dev libpcap-dev libpipewire-0.3-dev libpulse-dev libssl-dev libudev-dev \
             libwayland-dev libx11-dev
 
-      - name: Cache ARMSX2 static dependencies
+      - name: Restore ARMSX2 static dependencies cache
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/deps
           key: armsx2-${{ matrix.arch }}-static-deps-${{ env.ARMSX2_COMMIT }}
@@ -244,12 +244,20 @@ jobs:
         working-directory: modules/armsx2/upstream
         run: ARMSX2_DEPS_STATIC=1 .github/workflows/scripts/linux/build-dependencies-runner.sh "$HOME/deps"
 
+      - name: Save ARMSX2 static dependencies cache
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/deps
+          key: armsx2-${{ matrix.arch }}-static-deps-${{ env.ARMSX2_COMMIT }}
+
       - name: Configure armsx2_libretro (${{ matrix.arch }})
         working-directory: modules/armsx2/upstream
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DCMAKE_PREFIX_PATH="$HOME/deps" \
             -DCMAKE_C_COMPILER=clang-17 \
             -DCMAKE_CXX_COMPILER=clang++-17 \
@@ -271,7 +279,18 @@ jobs:
 
       - name: Build pcsx2-libretro (${{ matrix.arch }})
         working-directory: modules/armsx2/upstream/build
-        run: ninja pcsx2-libretro
+        run: |
+          set -o pipefail
+          if ! ninja pcsx2-libretro 2>&1 | tee "$RUNNER_TEMP/ninja.log"; then
+            python3 - "$RUNNER_TEMP/ninja.log" <<'PY'
+          import re, sys
+          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          errs = [l for l in lines if re.search(r"(: error:|FAILED:|undefined reference|ld\.lld:|fatal error:)", l)]
+          for l in (errs[-8:] if errs else lines[-8:]):
+              print(f"::error::{l[:500]}")
+          PY
+            exit 1
+          fi
 
       - name: Check LSE instructions (arm64 only)
         if: matrix.arch == 'arm64'
