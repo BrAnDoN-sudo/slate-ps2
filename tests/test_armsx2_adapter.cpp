@@ -4,11 +4,7 @@
 #include <filesystem>
 #include <string>
 
-#if defined(_WIN32)
-    #include <windows.h>
-#else
-    #include <dlfcn.h>
-#endif
+#include <dlfcn.h>
 
 void register_test(const char* name, void (*fn)());
 void test_fail(const char* expr, const char* file, int line);
@@ -22,7 +18,7 @@ void test_driver_pack_meta_parser() {
     const std::string meta = R"json({
       "schemaVersion": 1,
       "name": "MaliSX2 v0.8.1",
-      "description": "Vulkan driver for Arm Mali v7/v9/v11 (incl. Mali-G715)",
+      "description": "Vulkan driver for Arm Mali v7/v9/v11",
       "author": "bmdhacks",
       "packageVersion": "v0.8.1",
       "driverVersion": "0.8.1",
@@ -49,15 +45,9 @@ void test_armsx2_adapter_with_mock_libretro() {
     const fs::path savestate_dir = tmp / "savestates";
     fs::create_directories(bios_dir, ec);
 
-    #if defined(_WIN32)
-        HMODULE h = LoadLibraryA(SLATE_ARMSX2_ADAPTER_PATH);
-        EXPECT_TRUE(h != nullptr);
-        auto get_vt = reinterpret_cast<Ps2CoreGetVTableFn>(GetProcAddress(h, PS2CORE_ENTRYPOINT_SYMBOL));
-    #else
-        void* h = dlopen(SLATE_ARMSX2_ADAPTER_PATH, RTLD_NOW);
-        EXPECT_TRUE(h != nullptr);
-        auto get_vt = reinterpret_cast<Ps2CoreGetVTableFn>(dlsym(h, PS2CORE_ENTRYPOINT_SYMBOL));
-    #endif
+    void* h = dlopen(SLATE_ARMSX2_ADAPTER_PATH, RTLD_NOW);
+    EXPECT_TRUE(h != nullptr);
+    auto get_vt = reinterpret_cast<Ps2CoreGetVTableFn>(dlsym(h, PS2CORE_ENTRYPOINT_SYMBOL));
     EXPECT_TRUE(get_vt != nullptr);
     const Ps2CoreVTable* vt = get_vt();
     EXPECT_TRUE(vt != nullptr);
@@ -66,7 +56,15 @@ void test_armsx2_adapter_with_mock_libretro() {
     Ps2CoreInfo info{};
     EXPECT_EQ(vt->get_info(&info), PS2CORE_OK);
     EXPECT_EQ(std::string(info.id), "armsx2");
+#if defined(__ANDROID__)
     EXPECT_EQ(std::string(info.target_arch), "arm64-v8a");
+#elif defined(__aarch64__) || defined(__arm64__)
+    EXPECT_EQ(std::string(info.target_arch), "aarch64");
+#elif defined(__x86_64__)
+    EXPECT_EQ(std::string(info.target_arch), "x86_64");
+#else
+    EXPECT_TRUE(info.target_arch != nullptr && info.target_arch[0] != '\0');
+#endif
 
     Ps2CoreContext* ctx = nullptr;
     EXPECT_EQ(vt->create(nullptr, &ctx), PS2CORE_OK);
@@ -105,11 +103,7 @@ void test_armsx2_adapter_with_mock_libretro() {
     EXPECT_EQ(vt->unload_game(ctx), PS2CORE_OK);
     vt->destroy(ctx);
 
-    #if defined(_WIN32)
-        FreeLibrary(h);
-    #else
-        dlclose(h);
-    #endif
+    dlclose(h);
     fs::remove_all(tmp, ec);
 #endif
 }

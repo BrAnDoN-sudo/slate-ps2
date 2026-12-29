@@ -8,13 +8,8 @@ extern "C" {
 
 #define PS2CORE_ABI_VERSION 1u
 
-#if defined(_WIN32)
-    #define PS2CORE_EXPORT __declspec(dllexport)
-    #define PS2CORE_CALL __cdecl
-#else
-    #define PS2CORE_EXPORT __attribute__((visibility("default")))
-    #define PS2CORE_CALL
-#endif
+#define PS2CORE_EXPORT __attribute__((visibility("default")))
+#define PS2CORE_CALL
 
 typedef enum Ps2CoreStatus {
     PS2CORE_OK = 0,
@@ -87,16 +82,16 @@ typedef struct Ps2Ds2State {
 
 typedef struct Ps2CoreInfo {
     uint32_t abi_version;
-    const char* id;            /* e.g. "armsx2", "pcsx2", "stub" */
+    const char* id;            /* e.g. "armsx2", "stub" */
     const char* name;          /* Display name */
     const char* version;       /* Core version string */
-    const char* target_arch;   /* e.g. "arm64-v8a", "x86_64" */
+    const char* target_arch;   /* e.g. "arm64-v8a", "aarch64", "x86_64" */
     const char* license;       /* e.g. "GPL-3.0" */
     uint32_t capability_flags; /* Ps2CoreBackendFlags */
 } Ps2CoreInfo;
 
 typedef struct Ps2CoreSurface {
-    void* native_window;       /* ANativeWindow* on Android, HWND on Windows, NULL for headless */
+    void* native_window;       /* ANativeWindow* on Android, SDL_Window* on Linux, NULL for headless */
     uint32_t width;
     uint32_t height;
     float refresh_rate_hz;

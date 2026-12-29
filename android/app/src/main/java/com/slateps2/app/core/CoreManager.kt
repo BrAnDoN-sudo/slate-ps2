@@ -332,7 +332,7 @@ class CoreManager(private val context: Context) {
         DriverPackInfo(
             id = dest.nameWithoutExtension,
             name = dest.nameWithoutExtension,
-            targetGpu = "Arm Mali v7/v9/v11 (Pixel 8a Mali-G715)",
+            targetGpu = "Arm Mali v7/v9/v11",
             filePath = dest.absolutePath,
             active = true
         )

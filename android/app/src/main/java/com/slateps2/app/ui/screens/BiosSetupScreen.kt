@@ -175,7 +175,7 @@ fun BiosSetupScreen(
                 Text("Modular Emulation Cores", color = SlateText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
             Text(
-                "Only ARM64 modules are ever loaded on Android. PCSX2 desktop code is built strictly for Windows to keep this APK light.",
+                "Only ARM64 modules are ever loaded on Android to keep this APK light and focused.",
                 color = SlateMuted,
                 fontSize = 12.sp
             )
@@ -211,7 +211,7 @@ fun BiosSetupScreen(
             }
         }
 
-        // Custom GPU drivers (Pixel 8a Mali-G715 / Adreno Turnip)
+        // Custom GPU drivers (Arm Mali / Adreno Turnip)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -223,7 +223,7 @@ fun BiosSetupScreen(
         ) {
             Text("Custom Vulkan GPU Driver", color = SlateText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "Optional driver packs stay outside the base APK. On Pixel 8a (Mali-G715 / Tensor G3), importing MaliSX2 v0.8.1 (malisx2-0.8.1-62af14b8d4.zip, ~4.4 MB) can improve compatibility and speed over the system driver.",
+                "Optional driver packs stay outside the base APK. On compatible Arm Mali GPUs (v7/v9/v11), importing MaliSX2 v0.8.1 (malisx2-0.8.1-62af14b8d4.zip, ~4.4 MB) can improve compatibility and speed over the system driver.",
                 color = SlateMuted,
                 fontSize = 12.sp
             )

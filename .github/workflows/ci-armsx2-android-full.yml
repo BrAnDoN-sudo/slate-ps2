@@ -41,6 +41,7 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "ndk;27.0.12077973" "ndk;${ARMSX2_NDK}" "cmake;3.22.1"
           echo "ARMSX2_NDK_ROOT=${SDK_ROOT}/ndk/${ARMSX2_NDK}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT_RESOLVED=${SDK_ROOT}" >> "$GITHUB_ENV"
 
       - name: Checkout pinned ARMSX2 upstream
         run: |
@@ -107,16 +108,79 @@ jobs:
           fi
           ls -lh android/app/src/main/jniLibs/arm64-v8a/libarmsx2_libretro.so
 
+      - name: Prepare signing keystore
+        env:
+          SLATE_KEYSTORE_BASE64: ${{ secrets.SLATE_KEYSTORE_BASE64 }}
+          SLATE_KEYSTORE_PASSWORD: ${{ secrets.SLATE_KEYSTORE_PASSWORD }}
+          SLATE_KEY_ALIAS: ${{ secrets.SLATE_KEY_ALIAS }}
+          SLATE_KEY_PASSWORD: ${{ secrets.SLATE_KEY_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/slate-release.p12"
+          if [ -n "$SLATE_KEYSTORE_BASE64" ]; then
+            echo "$SLATE_KEYSTORE_BASE64" | base64 -d > "$KS"
+            echo "SLATE_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+            echo "SLATE_KEYSTORE_PASSWORD=$SLATE_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SLATE_KEY_ALIAS=${SLATE_KEY_ALIAS:-slateps2}" >> "$GITHUB_ENV"
+            echo "SLATE_KEY_PASSWORD=${SLATE_KEY_PASSWORD:-$SLATE_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          else
+            PASS="slateps2-release"
+            keytool -genkeypair -v \
+              -storetype PKCS12 \
+              -keystore "$KS" \
+              -storepass "$PASS" \
+              -alias slateps2 \
+              -keypass "$PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=SlatePS2,O=SlatePS2,C=US"
+            echo "SLATE_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+            echo "SLATE_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "SLATE_KEY_ALIAS=slateps2" >> "$GITHUB_ENV"
+            echo "SLATE_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          fi
+
       - name: Unit tests (JVM)
         working-directory: android
-        run: gradle testDebugUnitTest -Pslate.includeStubCore=false --no-daemon
+        run: gradle testReleaseUnitTest -Pslate.includeStubCore=false --no-daemon
 
-      - name: Build Full ARM64 APK (bundled ARMSX2, no diagnostic core, 16K aligned)
+      - name: Build signed Release APK (bundled ARMSX2, no diagnostic core, 16K aligned)
         working-directory: android
-        run: gradle assembleDebug -Pslate.enableNative=true -Pslate.includeStubCore=false --no-daemon
+        run: gradle assembleRelease -Pslate.enableNative=true -Pslate.includeStubCore=false --no-daemon
 
-      - name: Upload Full APK artifact
+      - name: Verify APK signature and bundled ARM64 libraries
+        run: |
+          mkdir -p dist
+          APK=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          test -n "$APK" || { echo "No release APK found"; exit 1; }
+          OUT="dist/SlatePS2-v1.0.0-android-arm64.apk"
+          cp -v "$APK" "$OUT"
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT_RESOLVED/build-tools" -name apksigner | sort -V | tail -n 1)
+          test -x "$APKSIGNER" || { echo "apksigner not found"; exit 1; }
+          "$APKSIGNER" verify --print-certs "$OUT"
+          python3 - "$OUT" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          names = set(z.namelist())
+          required = [
+              "lib/arm64-v8a/libarmsx2_libretro.so",
+              "lib/arm64-v8a/libcore_armsx2.so",
+              "lib/arm64-v8a/libslate_jni.so",
+          ]
+          for r in required:
+              assert r in names, f"Missing {r}"
+          assert "lib/arm64-v8a/libcore_stub.so" not in names, "Unexpected libcore_stub.so"
+          bad_abis = [n for n in names if n.startswith("lib/") and not n.startswith("lib/arm64-v8a/")]
+          assert not bad_abis, f"Unexpected non-arm64 libs: {bad_abis[:5]}"
+          print("APK verification passed:", len(names), "entries")
+          PY
+          (cd dist && sha256sum SlatePS2-v1.0.0-android-arm64.apk > SlatePS2-v1.0.0-android-arm64.apk.sha256)
+          ls -lh dist/
+
+      - name: Upload signed Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: slate-ps2-android-arm64-full
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: SlatePS2-android-arm64
+          path: |
+            dist/SlatePS2-v1.0.0-android-arm64.apk
+            dist/SlatePS2-v1.0.0-android-arm64.apk.sha256

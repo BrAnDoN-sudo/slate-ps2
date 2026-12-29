@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SlatePS2 VERSION 0.1.0 LANGUAGES C CXX)
+project(SlatePS2 VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -11,8 +11,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(SLATE_BUILD_TESTS "Build unit tests" ON)
 option(SLATE_BUILD_HOST "Build desktop/CLI host launcher" ON)
 option(SLATE_BUILD_STUB "Build diagnostic stub core module" ON)
-option(SLATE_BUILD_ARMSX2 "Build ARMSX2 modular core (Phase 2)" OFF)
-option(SLATE_BUILD_PCSX2 "Build PCSX2 modular core (Phase 3)" OFF)
+option(SLATE_BUILD_ARMSX2 "Build ARMSX2 modular core" ON)
 
 add_subdirectory(core-api)
 add_subdirectory(core-common)
@@ -25,12 +24,8 @@ if(SLATE_BUILD_ARMSX2)
     add_subdirectory(modules/armsx2)
 endif()
 
-if(SLATE_BUILD_PCSX2)
-    add_subdirectory(modules/pcsx2)
-endif()
-
 if(SLATE_BUILD_HOST)
-    add_subdirectory(windows)
+    add_subdirectory(linux)
 endif()
 
 if(SLATE_BUILD_TESTS)

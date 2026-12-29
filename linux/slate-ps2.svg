@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="256" height="256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="68%">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="65%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#070B12"/>
+    </radialGradient>
+  </defs>
+  <rect width="108" height="108" rx="22" fill="url(#bg)"/>
+  <g transform="translate(54,54) scale(0.84) translate(-54,-54)">
+    <!-- Shoulders -->
+    <rect x="27" y="34" width="16" height="6" rx="3" fill="#334155"/>
+    <rect x="65" y="34" width="16" height="6" rx="3" fill="#334155"/>
+    <!-- Body -->
+    <path d="M24,41 C28,37 36,37 42,39 L66,39 C72,37 80,37 84,41 C89,47 93,67 88,75 C84,81 77,80 73,73 L66,60 L42,60 L35,73 C31,80 24,81 20,75 C15,67 19,47 24,41 Z" fill="#1E2430" stroke="#475569" stroke-width="1.8"/>
+    <!-- D-pad -->
+    <rect x="31" y="45" width="4" height="11" rx="1" fill="#CBD5E1"/>
+    <rect x="27.5" y="48.5" width="11" height="4" rx="1" fill="#CBD5E1"/>
+    <!-- Select / Start -->
+    <rect x="46.5" y="49.5" width="5" height="2.4" rx="1" fill="#94A3B8"/>
+    <rect x="56.5" y="49.5" width="5" height="2.4" rx="1" fill="#94A3B8"/>
+    <!-- Analog sticks -->
+    <circle cx="44" cy="59" r="5.5" fill="#0F172A" stroke="#64748B" stroke-width="1.5"/>
+    <circle cx="64" cy="59" r="5.5" fill="#0F172A" stroke="#64748B" stroke-width="1.5"/>
+    <!-- Face buttons -->
+    <circle cx="75" cy="45.5" r="2.3" fill="#22C55E"/>
+    <circle cx="80" cy="50.5" r="2.3" fill="#EF4444"/>
+    <circle cx="75" cy="55.5" r="2.3" fill="#3B82F6"/>
+    <circle cx="70" cy="50.5" r="2.3" fill="#EC4899"/>
+  </g>
+</svg>

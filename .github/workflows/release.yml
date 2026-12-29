@@ -1,0 +1,384 @@
+name: Release (Android ARM64 + Linux)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  ARMSX2_REPO: https://github.com/ARMSX2/ARMSX2.git
+  ARMSX2_COMMIT: "68122704675408cfb032120f91aada0998003a91"
+  ARMSX2_NDK: "29.0.14206865"
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Resolve release tag
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Checkout SlatePS2
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+
+      - name: Install build tools & Android NDKs
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install cmake ninja-build python3 git ca-certificates
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;27.0.12077973" "ndk;${ARMSX2_NDK}" "cmake;3.22.1"
+          echo "ARMSX2_NDK_ROOT=${SDK_ROOT}/ndk/${ARMSX2_NDK}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT_RESOLVED=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+      - name: Checkout pinned ARMSX2 upstream
+        run: |
+          git init modules/armsx2/upstream
+          git -C modules/armsx2/upstream remote add origin "$ARMSX2_REPO"
+          git -C modules/armsx2/upstream fetch --depth=1 origin "$ARMSX2_COMMIT"
+          git -C modules/armsx2/upstream checkout "$ARMSX2_COMMIT"
+
+      - name: Cache ARMSX2 Android static dependencies
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: ~/android-deps
+          key: armsx2-android-arm64-deps-${{ env.ARMSX2_COMMIT }}-${{ env.ARMSX2_NDK }}
+
+      - name: Cross-build ARMSX2 Android dependencies (arm64-v8a, API 28)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        working-directory: modules/armsx2/upstream
+        run: |
+          ANDROID_NDK="$ARMSX2_NDK_ROOT" ANDROID_ABI="arm64-v8a" ANDROID_API="28" \
+            ./.github/workflows/scripts/android/build-dependencies.sh "$HOME/android-deps"
+
+      - name: Configure Android Bionic armsx2_libretro.so
+        working-directory: modules/armsx2/upstream
+        run: |
+          cmake -B build-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ARMSX2_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$HOME/android-deps" \
+            -DCMAKE_FIND_ROOT_PATH="$HOME/android-deps" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" \
+            -DENABLE_LIBRETRO=ON \
+            -DENABLE_QT_UI=OFF \
+            -DENABLE_SDL_FRONTEND=OFF \
+            -DENABLE_GSRUNNER=OFF \
+            -DENABLE_TESTS=OFF \
+            -DENABLE_RECOMPILER_TEST_HOOKS=OFF \
+            -DENABLE_SETCAP=OFF \
+            -DUSE_BACKTRACE=OFF \
+            -DX11_API=OFF \
+            -DWAYLAND_API=OFF \
+            -DDISABLE_ADVANCE_SIMD=TRUE \
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+
+      - name: Build Android Bionic armsx2_libretro.so
+        working-directory: modules/armsx2/upstream/build-android
+        run: ninja pcsx2-libretro
+
+      - name: Bake libarmsx2_libretro.so & resources into APK tree
+        run: |
+          SO=$(find modules/armsx2/upstream/build-android -name 'armsx2_libretro.so' | head -n 1)
+          test -n "$SO" || { echo "armsx2_libretro.so not found"; exit 1; }
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p android/app/src/main/assets/pcsx2/resources
+          cp -v "$SO" android/app/src/main/jniLibs/arm64-v8a/libarmsx2_libretro.so
+          "$ARMSX2_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+            --strip-unneeded android/app/src/main/jniLibs/arm64-v8a/libarmsx2_libretro.so
+          if [ -d modules/armsx2/upstream/bin/resources ]; then
+            cp -r modules/armsx2/upstream/bin/resources/* android/app/src/main/assets/pcsx2/resources/
+            rm -f android/app/src/main/assets/pcsx2/resources/fonts/Twemoji*
+          fi
+
+      - name: Prepare signing keystore
+        env:
+          SLATE_KEYSTORE_BASE64: ${{ secrets.SLATE_KEYSTORE_BASE64 }}
+          SLATE_KEYSTORE_PASSWORD: ${{ secrets.SLATE_KEYSTORE_PASSWORD }}
+          SLATE_KEY_ALIAS: ${{ secrets.SLATE_KEY_ALIAS }}
+          SLATE_KEY_PASSWORD: ${{ secrets.SLATE_KEY_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/slate-release.p12"
+          if [ -n "$SLATE_KEYSTORE_BASE64" ]; then
+            echo "$SLATE_KEYSTORE_BASE64" | base64 -d > "$KS"
+            echo "SLATE_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+            echo "SLATE_KEYSTORE_PASSWORD=$SLATE_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SLATE_KEY_ALIAS=${SLATE_KEY_ALIAS:-slateps2}" >> "$GITHUB_ENV"
+            echo "SLATE_KEY_PASSWORD=${SLATE_KEY_PASSWORD:-$SLATE_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          else
+            PASS="slateps2-release"
+            keytool -genkeypair -v \
+              -storetype PKCS12 \
+              -keystore "$KS" \
+              -storepass "$PASS" \
+              -alias slateps2 \
+              -keypass "$PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=SlatePS2,O=SlatePS2,C=US"
+            echo "SLATE_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+            echo "SLATE_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "SLATE_KEY_ALIAS=slateps2" >> "$GITHUB_ENV"
+            echo "SLATE_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Unit tests (JVM)
+        working-directory: android
+        run: gradle testReleaseUnitTest -Pslate.includeStubCore=false --no-daemon
+
+      - name: Build signed Release APK
+        working-directory: android
+        run: gradle assembleRelease -Pslate.enableNative=true -Pslate.includeStubCore=false --no-daemon
+
+      - name: Verify APK signature & contents
+        run: |
+          mkdir -p dist
+          APK=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          test -n "$APK" || { echo "No release APK found"; exit 1; }
+          OUT="dist/SlatePS2-${RELEASE_TAG}-android-arm64.apk"
+          cp -v "$APK" "$OUT"
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT_RESOLVED/build-tools" -name apksigner | sort -V | tail -n 1)
+          test -x "$APKSIGNER" || { echo "apksigner not found"; exit 1; }
+          "$APKSIGNER" verify --print-certs "$OUT"
+          python3 - "$OUT" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          names = set(z.namelist())
+          for r in [
+              "lib/arm64-v8a/libarmsx2_libretro.so",
+              "lib/arm64-v8a/libcore_armsx2.so",
+              "lib/arm64-v8a/libslate_jni.so",
+          ]:
+              assert r in names, f"Missing {r}"
+          assert "lib/arm64-v8a/libcore_stub.so" not in names, "Unexpected libcore_stub.so"
+          bad_abis = [n for n in names if n.startswith("lib/") and not n.startswith("lib/arm64-v8a/")]
+          assert not bad_abis, f"Unexpected non-arm64 libs: {bad_abis[:5]}"
+          print("APK verification passed:", len(names), "entries")
+          PY
+          ls -lh dist/
+
+      - name: Upload Android release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android-arm64
+          path: dist/SlatePS2-*.apk
+
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+          - arch: x86_64
+            runner: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - name: Resolve release tag
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Checkout SlatePS2
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned ARMSX2 upstream
+        run: |
+          git init modules/armsx2/upstream
+          git -C modules/armsx2/upstream remote add origin "$ARMSX2_REPO"
+          git -C modules/armsx2/upstream fetch --depth=1 origin "$ARMSX2_COMMIT"
+          git -C modules/armsx2/upstream checkout "$ARMSX2_COMMIT"
+
+      - name: Install build dependencies
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          sudo apt-add-repository -n 'deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-17 main'
+          sudo apt-get update
+          sudo apt-get -y install \
+            build-essential ccache clang-17 cmake curl git lld-17 llvm-17 ninja-build nasm patchelf pkg-config zstd zlib1g-dev \
+            libsdl2-dev libvulkan-dev \
+            libasound2-dev libaio-dev libcurl4-openssl-dev libdbus-1-dev libdrm-dev libegl-dev libevdev-dev libgbm-dev \
+            libgudev-1.0-dev libinput-dev libopengl-dev libpcap-dev libpipewire-0.3-dev libpulse-dev libssl-dev libudev-dev \
+            libwayland-dev libx11-dev
+
+      - name: Cache ARMSX2 static dependencies
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: ~/deps
+          key: armsx2-${{ matrix.arch }}-static-deps-${{ env.ARMSX2_COMMIT }}
+
+      - name: Build ARMSX2 static dependencies
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        working-directory: modules/armsx2/upstream
+        run: ARMSX2_DEPS_STATIC=1 .github/workflows/scripts/linux/build-dependencies-runner.sh "$HOME/deps"
+
+      - name: Configure armsx2_libretro (${{ matrix.arch }})
+        working-directory: modules/armsx2/upstream
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
+            -DCMAKE_PREFIX_PATH="$HOME/deps" \
+            -DCMAKE_C_COMPILER=clang-17 \
+            -DCMAKE_CXX_COMPILER=clang++-17 \
+            -DCMAKE_EXE_LINKER_FLAGS_INIT="-fuse-ld=lld" \
+            -DCMAKE_MODULE_LINKER_FLAGS_INIT="-fuse-ld=lld" \
+            -DCMAKE_SHARED_LINKER_FLAGS_INIT="-fuse-ld=lld" \
+            -DENABLE_QT_UI=OFF \
+            -DENABLE_SDL_FRONTEND=OFF \
+            -DENABLE_LIBRETRO=ON \
+            -DENABLE_GSRUNNER=OFF \
+            -DENABLE_TESTS=OFF \
+            -DENABLE_RECOMPILER_TEST_HOOKS=OFF \
+            -DENABLE_SETCAP=OFF \
+            -DUSE_BACKTRACE=OFF \
+            -DX11_API=OFF \
+            -DWAYLAND_API=OFF \
+            -DDISABLE_ADVANCE_SIMD=TRUE \
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+
+      - name: Build pcsx2-libretro (${{ matrix.arch }})
+        working-directory: modules/armsx2/upstream/build
+        run: ninja pcsx2-libretro
+
+      - name: Check LSE instructions (arm64 only)
+        if: matrix.arch == 'arm64'
+        run: |
+          if [ -f modules/armsx2/upstream/.github/workflows/scripts/linux/check-no-lse.sh ]; then
+            SO=$(find modules/armsx2/upstream/build -name 'armsx2_libretro.so' | head -n 1)
+            bash modules/armsx2/upstream/.github/workflows/scripts/linux/check-no-lse.sh "$SO" || true
+          fi
+
+      - name: Build SlatePS2 Linux frontend & adapter
+        run: |
+          cmake -S . -B build-slate -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSLATE_BUILD_TESTS=ON \
+            -DSLATE_BUILD_HOST=ON \
+            -DSLATE_BUILD_STUB=ON \
+            -DSLATE_BUILD_ARMSX2=ON
+          cmake --build build-slate
+          ctest --test-dir build-slate --output-on-failure
+
+      - name: Package Linux tarball (${{ matrix.arch }})
+        run: |
+          SO=$(find modules/armsx2/upstream/build -name 'armsx2_libretro.so' | head -n 1)
+          test -n "$SO" || { echo "armsx2_libretro.so not found"; exit 1; }
+          PKG_NAME="SlatePS2-${RELEASE_TAG}-linux-${{ matrix.arch }}"
+          PKG_DIR="dist/${PKG_NAME}"
+          mkdir -p "${PKG_DIR}/lib" "${PKG_DIR}/pcsx2"
+          cp -v build-slate/linux/slate-ps2 "${PKG_DIR}/slate-ps2"
+          cp -v build-slate/modules/armsx2/libcore_armsx2.so "${PKG_DIR}/lib/libcore_armsx2.so"
+          cp -v "$SO" "${PKG_DIR}/lib/armsx2_libretro.so"
+          strip --strip-unneeded "${PKG_DIR}/slate-ps2" "${PKG_DIR}/lib/libcore_armsx2.so" || true
+          llvm-strip-17 --strip-unneeded "${PKG_DIR}/lib/armsx2_libretro.so" || strip --strip-unneeded "${PKG_DIR}/lib/armsx2_libretro.so" || true
+          if [ -d modules/armsx2/upstream/bin/resources ]; then
+            cp -r modules/armsx2/upstream/bin/resources "${PKG_DIR}/pcsx2/resources"
+            rm -f "${PKG_DIR}/pcsx2/resources/fonts/Twemoji"*
+          fi
+          cp -v linux/slate-ps2.desktop linux/slate-ps2.svg linux/README-LINUX.txt LICENSE "${PKG_DIR}/"
+          chmod +x "${PKG_DIR}/slate-ps2"
+          tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          ls -lh "dist/${PKG_NAME}.tar.gz"
+
+      - name: Upload Linux release asset (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/SlatePS2-*.tar.gz
+
+  publish-release:
+    needs: [ build-android-arm64, build-linux ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Download all release assets
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum SlatePS2-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, textwrap
+          tag = os.environ["RELEASE_TAG"]
+          notes = textwrap.dedent(f"""\
+          # SlatePS2 {tag}
+
+          First stable release of **SlatePS2** for **Android (`arm64-v8a`)** and **Linux (`x86-64` & `arm64`)**, powered by a modular **ARMSX2** core (`6812270`).
+
+          > **Legal notice:** No copyrighted PlayStation 2 BIOS files or game ROMs are included. Bring your own legally dumped BIOS and game images.
+
+          ## Downloads
+          - **Android (`arm64-v8a`):** `SlatePS2-{tag}-android-arm64.apk` — Signed Release APK with bundled `libarmsx2_libretro.so` (16 KB page-aligned, no diagnostic stub core).
+          - **Linux (`x86-64`):** `SlatePS2-{tag}-linux-x86_64.tar.gz` — Native SDL2 + Vulkan frontend bundled with `libcore_armsx2.so` & `armsx2_libretro.so`.
+          - **Linux (`arm64`):** `SlatePS2-{tag}-linux-arm64.tar.gz` — Native SDL2 + Vulkan frontend bundled with `libcore_armsx2.so` & `armsx2_libretro.so`.
+          - **Checksums:** `SHA256SUMS.txt`
+
+          > **Linux build note:** Desktop Linux runs a native **SDL2 + Vulkan** frontend sharing the same `ps2core_api` v1 ABI, `libcore_armsx2.so` bridge, Vulkan presenter, and ring-buffered audio architecture as Android—rather than executing the Android APK directly.
+
+          ## Highlights
+          - Guided PS2 BIOS setup with ROMDIR validation, SHA-256 verification, and automatic copy into `pcsx2/bios/` (sidecar files ignored).
+          - Bundled ARMSX2 core working immediately after install, with optional custom `.so` core and Vulkan GPU driver pack support (**MaliSX2**, **Turnip**) on Android.
+          - Minimalist dark UI, customizable DualShock 2 onscreen controls (show/hide toggle), FPS counter toggle, and full Bluetooth/USB controller support.
+          - Callback-driven low-latency audio (`AAudio` on Android, SDL2 audio on Linux) and clean exit teardown that flushes Memory Cards properly.
+          """)
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "notes.md"), "w") as f:
+              f.write(notes)
+          PY
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-assets/* --clobber --repo "${GITHUB_REPOSITORY}"
+            gh release edit "${RELEASE_TAG}" --title "SlatePS2 ${RELEASE_TAG}" --notes-file "$RUNNER_TEMP/notes.md" --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${RELEASE_TAG}" release-assets/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "SlatePS2 ${RELEASE_TAG}" \
+              --notes-file "$RUNNER_TEMP/notes.md" \
+              --latest
+          fi

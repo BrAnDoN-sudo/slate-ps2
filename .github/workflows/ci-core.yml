@@ -10,11 +10,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config libsdl2-dev libvulkan-dev
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DSLATE_BUILD_TESTS=ON -DSLATE_BUILD_HOST=ON -DSLATE_BUILD_STUB=ON
+        run: cmake -S . -B build -G Ninja -DSLATE_BUILD_TESTS=ON -DSLATE_BUILD_HOST=ON -DSLATE_BUILD_STUB=ON -DSLATE_BUILD_ARMSX2=ON
       - name: Build
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
-      - name: Smoke test host with diagnostic core
-        run: ./build/windows/slate_host --core ./build/modules/stub/libcore_stub.so --frames 5
+      - name: Smoke test Linux host with diagnostic core
+        run: |
+          ./build/linux/slate-ps2 --version
+          ./build/linux/slate-ps2 --headless --core ./build/modules/stub/libcore_stub.so --frames 5
