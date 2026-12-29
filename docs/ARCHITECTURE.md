@@ -1,7 +1,7 @@
 # Architecture
 
 ## Separate Binaries, Single Repository
-Android and Linux produce **separate native binaries** (a signed `.apk` for Android ARM64; `.tar.gz` bundles for Linux `x86-64` and `arm64`), while sharing:
+Android and Linux produce **separate native binaries** (a signed `.apk` for Android ARM64; a `.tar.gz` bundle for Linux `arm64`), while sharing:
 
 - `core-api/` — one versioned C ABI (`ps2core_api.h`)
 - `core-common/` — shared C++20 BIOS validator, ROM scanner, config JSON, DualShock 2 layout schema

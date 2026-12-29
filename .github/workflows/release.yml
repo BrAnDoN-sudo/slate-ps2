@@ -200,8 +200,6 @@ jobs:
         include:
           - arch: arm64
             runner: ubuntu-22.04-arm
-          - arch: x86_64
-            runner: ubuntu-22.04
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -370,17 +368,16 @@ jobs:
           notes = textwrap.dedent(f"""\
           # SlatePS2 {tag}
 
-          First stable release of **SlatePS2** for **Android (`arm64-v8a`)** and **Linux (`x86-64` & `arm64`)**, powered by a modular **ARMSX2** core (`6812270`).
+          First stable release of **SlatePS2** for **Android (`arm64-v8a`)** and **Linux (`arm64`)**, powered by a modular **ARMSX2** core (`6812270`).
 
           > **Legal notice:** No copyrighted PlayStation 2 BIOS files or game ROMs are included. Bring your own legally dumped BIOS and game images.
 
           ## Downloads
           - **Android (`arm64-v8a`):** `SlatePS2-{tag}-android-arm64.apk` — Signed Release APK with bundled `libarmsx2_libretro.so` (16 KB page-aligned, no diagnostic stub core).
-          - **Linux (`x86-64`):** `SlatePS2-{tag}-linux-x86_64.tar.gz` — Native SDL2 + Vulkan frontend bundled with `libcore_armsx2.so` & `armsx2_libretro.so`.
           - **Linux (`arm64`):** `SlatePS2-{tag}-linux-arm64.tar.gz` — Native SDL2 + Vulkan frontend bundled with `libcore_armsx2.so` & `armsx2_libretro.so`.
           - **Checksums:** `SHA256SUMS.txt`
 
-          > **Linux build note:** Desktop Linux runs a native **SDL2 + Vulkan** frontend sharing the same `ps2core_api` v1 ABI, `libcore_armsx2.so` bridge, Vulkan presenter, and ring-buffered audio architecture as Android—rather than executing the Android APK directly.
+          > **Linux build note:** Desktop Linux runs a native **SDL2 + Vulkan** frontend sharing the same `ps2core_api` v1 ABI, `libcore_armsx2.so` bridge, Vulkan presenter, and ring-buffered audio architecture as Android—rather than executing the Android APK directly. Linux release binaries target **ARM64 (`aarch64`)** because upstream ARMSX2 is an ARM64-focused core (Linux `x86-64` users can still build the `slate-ps2` host from source or use upstream PCSX2).
 
           ## Highlights
           - Guided PS2 BIOS setup with ROMDIR validation, SHA-256 verification, and automatic copy into `pcsx2/bios/` (sidecar files ignored).
